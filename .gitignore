@@ -63,6 +63,13 @@ syn_frontend_react/.env.local
 Thumbs.db
 
 # Logs / runtime data
+/.phase0/
+/prism_frontend/.next/
+/prism_frontend/.env.local
+/prism_frontend/next-env.d.ts
+/prism_backend/fingerprints/
+/prism_backend/uploads/
+/prism_backend/logs/
 *.log
 /logs/
 logs/*
