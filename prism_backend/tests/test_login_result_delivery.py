@@ -57,7 +57,14 @@ class DeliveryTests(unittest.TestCase):
                 progress = await adapter.poll_status("fixture")
                 self.assertEqual(progress.status, LoginStatus.SCANNED)
                 adapter._extract_user_info.assert_not_awaited()
-                result = await adapter.poll_status("fixture")
+                # The browser remains open while the separate identity sync is pending.
+                with patch('utils.douyin_login_identity.poll_douyin_web_identity_sync',
+                           AsyncMock(side_effect=[False, True])):
+                    syncing = await adapter.poll_status("fixture")
+                    self.assertEqual(syncing.status, LoginStatus.SCANNED)
+                    adapter._extract_user_info.assert_not_awaited()
+                    adapter.cleanup_session.assert_not_awaited()
+                    result = await adapter.poll_status("fixture")
             self.assertEqual(result.status, LoginStatus.CONFIRMED)
             adapter.cleanup_session.assert_not_awaited()
         asyncio.run(scenario())
@@ -67,7 +74,8 @@ class DeliveryTests(unittest.TestCase):
             session = {}
             auth.login_sessions['delivery-public'] = session
             calls = []
-            async def impl(sid):
+            async def impl(sid, *, worker_result=None):
+                self.assertIsNone(worker_result)
                 calls.append(sid)
                 await asyncio.sleep(.02)
                 auth.login_sessions.pop(sid, None)

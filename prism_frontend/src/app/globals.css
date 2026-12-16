@@ -2,9 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Streamdown styles for MessageResponse component */
-@source "../node_modules/streamdown/dist/*.js";
-
 @layer base {
   :root {
     /* Strict black and white only — no gray */

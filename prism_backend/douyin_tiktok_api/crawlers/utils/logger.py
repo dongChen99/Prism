@@ -33,6 +33,7 @@
 # ==============================================================================
 
 
+import os
 import threading
 import time
 import logging
@@ -99,7 +100,7 @@ class LogManager(metaclass=Singleton):
             ch.setFormatter(logging.Formatter("{message}", style="{", datefmt="[%X]"))
             self.logger.addHandler(ch)
 
-        if log_path:
+        if log_path and os.environ.get("PRISM_FILTERED_LOGS") != "1":
             self.log_dir = Path(log_path)
             self.ensure_log_dir_exists(self.log_dir)
             log_file_name = datetime.datetime.now().strftime("%Y-%m-%d-%H-%M-%S.log")

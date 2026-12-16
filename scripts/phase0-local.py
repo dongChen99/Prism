@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from phase0_redact import redacted_log
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "prism_backend"
@@ -39,13 +40,14 @@ def environment():
     env.update(
         PRISM_RUNTIME_DATA_DIR=str(DATA), PRISM_DATA_DIR=str(DATA / "data"),
         PRISM_WORKSPACE="default", PRISM_BACKEND_HOST=HOST, PRISM_BACKEND_PORT="7000",
+        PRISM_PHASE_ZERO="1", PRISM_FILTERED_LOGS="1",
         PRISM_PM2_MANAGES_HERMES_UI="1", PRISM_RELOAD_MODE="off",
         HERMES_HOME=str(DATA / "hermes-home"), PRISM_HERMES_HOME=str(DATA / "hermes-home"),
         NEXT_PUBLIC_BACKEND_URL=f"http://{HOST}:7000", NEXT_TELEMETRY_DISABLED="1",
         REDIS_URL=f"redis://{HOST}:6379/0", AUTOMATION_WORKER_HOST=HOST,
         PLAYWRIGHT_BROWSERS_PATH=str(BROWSERS), PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1",
     )
-    for platform in ("DOUYIN", "XIAOHONGSHU", "CHANNELS", "WECHAT_MP", "CREATOR_CENTER"):
+    for platform in ("XIAOHONGSHU", "CREATOR_CENTER"):
         env["PRISM_PLATFORM_BROWSER_" + platform] = "firefox"
     return env
 
@@ -100,7 +102,7 @@ def manage(action, name):
             raise SystemExit(f"Port {port} is already in use. No external process was stopped.")
         if not shutil.which(command[0]):
             raise SystemExit(f"Missing {command[0]}")
-        with (RUN / (name + ".log")).open("ab") as log:
+        with redacted_log(RUN / (name + ".log")) as log:
             proc = subprocess.Popen(command, cwd=cwd, env=environment(), stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=log, start_new_session=True)
         pid = proc.pid
@@ -125,6 +127,12 @@ if __name__ == "__main__":
     os.umask(0o077)
     for folder in [RUN, DATA / "redis", DATA / "data/db"]:
         folder.mkdir(parents=True, exist_ok=True)
+    if args.action == "start":
+        for example in (BACKEND / "douyin_tiktok_api/crawlers").rglob("config.example.yaml"):
+            target = example.with_name("config.yaml")
+            if not target.exists():
+                with target.open("xb") as dst:
+                    dst.write(example.read_bytes())
     names = args.services or list(SERVICES)
     if set(names) - SERVICES.keys():
         parser.error("Unexpected service")

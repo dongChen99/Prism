@@ -55,17 +55,17 @@ BUSY_MAX_RETRIES = 40
 
 
 def _claim_execution(task_id: str) -> bool:
-    """认领一次发布执行。已被认领返回 False；Redis 不可用时放行（与 Runtime 锁语义一致）。"""
+    """重复投递返回 False。无法确认是否已执行时，阻止发布并交由人工核对。"""
     from fastapi_app.cache.redis_client import get_redis
 
     redis = get_redis()
     if redis is None:
-        return True
+        raise RuntimeError("Redis 不可用，未能认领发布任务。已停止发布，请核对任务状态。")
     try:
         return bool(redis.set(f"{EXECUTION_CLAIM_PREFIX}{task_id}", "1", nx=True, ex=EXECUTION_CLAIM_TTL))
-    except Exception as e:
-        logger.error(f"[Celery] 认领任务失败 {task_id}: {e}")
-        return True
+    except Exception:
+        # 写入超时不代表认领失败，不能删除认领或自动重发。
+        raise RuntimeError("Redis 无法确认任务认领结果。已停止发布，请核对任务状态。") from None
 
 
 def workspace_mismatch() -> str | None:
@@ -348,7 +348,7 @@ def publish_single_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
                 RuntimeLockConflict, RuntimeLockUnavailable,
             )
             lock_service = get_runtime_lock_service()
-            runtime_lock = None
+            lock_token = None
             heartbeat = None
             try:
                 try:
@@ -368,18 +368,23 @@ def publish_single_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
                         countdown=_busy_countdown(self.request.retries),
                         max_retries=BUSY_MAX_RETRIES,
                     )
-                except RuntimeLockUnavailable as e:
-                    # Redis 不可用：记录告警，按未加锁继续（避免任务失败）
-                    logger.error(f"[Celery] Runtime 锁不可用: {e}")
+                except RuntimeLockUnavailable:
+                    raise RuntimeLockUnavailable(
+                        "账号运行锁不可用，已停止发布。请检查 Redis 和账号锁设置后手动重试。"
+                    ) from None
+
+                token = (runtime_lock or {}).get("token")
+                if not isinstance(token, str) or not token.strip():
+                    raise RuntimeLockUnavailable("未取得有效的账号运行锁，已停止发布。")
+                lock_token = token
 
                 # 长任务心跳：自动续期锁 TTL
-                if runtime_lock:
-                    heartbeat = LockHeartbeat(
-                        lock_service,
-                        str(account_id) if account_id else "unknown",
-                        runtime_lock["token"],
-                    )
-                    heartbeat.start()
+                heartbeat = LockHeartbeat(
+                    lock_service,
+                    str(account_id) if account_id else "unknown",
+                    lock_token,
+                )
+                heartbeat.start()
 
                 # 创建临时服务实例执行发布
                 service = BatchPublishService(task_manager=None)
@@ -418,10 +423,10 @@ def publish_single_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
                 # 无论成功/失败，停止心跳并释放锁（try/finally 保证）
                 if heartbeat:
                     heartbeat.stop()
-                if runtime_lock:
+                if lock_token:
                     lock_service.release(
                         str(account_id) if account_id else "unknown",
-                        runtime_lock["token"],
+                        lock_token,
                     )
 
     except Retry:

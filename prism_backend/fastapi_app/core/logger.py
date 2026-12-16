@@ -2,6 +2,7 @@
 日志配置模块
 使用 loguru 提供更好的日志体验
 """
+import os
 import sys
 from pathlib import Path
 from loguru import logger
@@ -22,9 +23,11 @@ def setup_logging():
                "<level>{level: <8}</level> | "
                "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
                "<level>{message}</level>",
-        level=settings.LOG_LEVEL
+        level=settings.LOG_LEVEL, diagnose=False, backtrace=False
     )
 
+    if os.environ.get("PRISM_FILTERED_LOGS") == "1":
+        return
     # 添加文件输出
     log_path = Path(settings.LOG_FILE)
     log_path.parent.mkdir(parents=True, exist_ok=True)

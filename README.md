@@ -2,6 +2,8 @@
 
 # Prism
 
+**[本分支的 macOS 本机部署与第零阶段验证报告](docs/phase0-macos.md)** · [Upstream](https://github.com/Laihiujin/Prism)
+
 **Multi-account, multi-platform short-video distribution & automation runtime**  
 **Built-in Agentic Runtime (HermesAgent + Computer Use) · Async Celery Queue · Distributed Account Locks**
 

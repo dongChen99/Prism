@@ -2,8 +2,19 @@ import { NextRequest, NextResponse } from "next/server"
 import { isLanHost } from "@/lib/lan-host"
 
 const prefix = "/hermes-dashboard"
+const localHosts = new Set(["127.0.0.1:3000", "localhost:3000", "[::1]:3000"])
+const localOrigins = new Set([...localHosts].map(host => "http://" + host))
 
 export async function proxy(request: NextRequest) {
+  if (process.env.PRISM_PHASE_ZERO === "1") {
+    const origin = request.headers.get("origin")
+    if (!localHosts.has(request.headers.get("host") || "") ||
+        (origin !== null && !localOrigins.has(origin)) ||
+        request.headers.get("sec-fetch-site") === "cross-site") {
+      return new NextResponse(null, { status: 403 })
+    }
+  }
+  if (!request.nextUrl.pathname.startsWith(prefix)) return NextResponse.next()
   const configured = process.env.PRISM_HERMES_PROXY_TARGET
   if (!configured) return new NextResponse(null, { status: 404 })
   let host: URL, target: URL
@@ -55,4 +66,4 @@ export async function proxy(request: NextRequest) {
   return NextResponse.rewrite(target, { request: { headers } })
 }
 
-export const config = { matcher: ["/hermes-dashboard/:path*"] }
+export const config = { matcher: ["/hermes-dashboard/:path*", "/api/:path*"] }

@@ -220,6 +220,9 @@ from app_new.platforms.base import LoginStatus
 
 # 创建 FastAPI 应用
 app = FastAPI(title="Automation Worker", version="1.0.0")
+if os.environ.get("PRISM_PHASE_ZERO") == "1":
+    from utils.phase0_boundary import LocalVerification
+    app.add_middleware(LocalVerification, worker=True)
 
 # Ensure bundled Playwright Chromium exists on worker host.
 @app.on_event("startup")
@@ -1990,6 +1993,7 @@ if __name__ == "__main__":
         app,
         host=HOST,
         port=PORT,
+        access_log=os.environ.get("PRISM_FILTERED_LOGS") != "1",
         log_level="info",
         loop="asyncio"  # 使用我们设置的事件循环策略
     )

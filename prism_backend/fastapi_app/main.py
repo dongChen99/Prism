@@ -52,15 +52,18 @@ async def _normalize_duplicated_api_prefix(request: Request, call_next):
     return await call_next(request)
 
 
-# 配置CORS - 允许所有来源（开发环境）
+# Only grant credentialed browser access to configured dashboard origins.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 允许所有来源，避免 CORS 问题
+    allow_origins=[origin for origin in settings.CORS_ORIGINS if origin != "*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
 )
+if os.environ.get("PRISM_PHASE_ZERO") == "1":
+    from utils.phase0_boundary import LocalVerification
+    app.add_middleware(LocalVerification)
 
 
 # 配置静态文件服务（用于访问上传的封面图片等）

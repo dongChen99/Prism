@@ -44,9 +44,19 @@ class ExecutionClaimTest(unittest.TestCase):
         pt._release_execution("task-1")
         self.assertTrue(pt._claim_execution("task-1"))
 
-    def test_redis_down_does_not_block_publishing(self):
+    def test_redis_down_blocks_publishing(self):
+        # 原先 Redis 不可用时放行，现在必须中止，不能误报成功或重复投递。
         with mock.patch("fastapi_app.cache.redis_client.get_redis", return_value=None):
-            self.assertTrue(pt._claim_execution("task-1"))
+            with self.assertRaisesRegex(RuntimeError, "已停止发布"):
+                pt._claim_execution("task-1")
+
+    def test_ambiguous_claim_keeps_reservation_and_blocks_publishing(self):
+        # 模拟 SET 已写入但客户端没收到回执。
+        self.assertTrue(pt._claim_execution("task-1"))
+        with mock.patch.object(self.redis, "set", side_effect=TimeoutError("fixture")):
+            with self.assertRaisesRegex(RuntimeError, "已停止发布"):
+                pt._claim_execution("task-1")
+        self.assertFalse(pt._claim_execution("task-1"))
 
 
 class QueueSettingsTest(unittest.TestCase):

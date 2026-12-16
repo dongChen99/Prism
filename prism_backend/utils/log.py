@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from sys import stdout
 from loguru import logger
@@ -33,6 +34,8 @@ def create_logger(log_name: str, file_path: str):
     def filter_record(record):
         return record["extra"].get("business_name") == log_name
 
+    if os.environ.get("PRISM_FILTERED_LOGS") == "1":
+        return logger.bind(business_name=log_name)
     Path(BASE_DIR / file_path).parent.mkdir(exist_ok=True)
     logger.add(Path(BASE_DIR / file_path), filter=filter_record, level="INFO", rotation="10 MB", retention="10 days", backtrace=True, diagnose=True)
     return logger.bind(business_name=log_name)
@@ -41,7 +44,7 @@ def create_logger(log_name: str, file_path: str):
 # Remove all existing handlers
 logger.remove()
 # Add a standard console handler
-logger.add(stdout, colorize=True, format=log_formatter)
+logger.add(stdout, colorize=True, format=log_formatter, diagnose=False, backtrace=False)
 
 douyin_logger = create_logger('douyin', 'logs/douyin.log')
 tencent_logger = create_logger('tencent', 'logs/tencent.log')

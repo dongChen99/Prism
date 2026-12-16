@@ -2,6 +2,8 @@
 
 # Prism
 
+**[本分支的 macOS 本机部署与第零阶段验证报告](docs/phase0-macos.md)** · [上游项目](https://github.com/Laihiujin/Prism)
+
 **面向 MCN、短视频创作者的多账号多平台自动化矩阵分发**  
 **内嵌 Agentic Development Runtime —— 多 AI Agent 协同 Computer Use 自我迭代与闭环**  
 **支持异步高并发任务调度、分布式账号锁，实现单账号互斥 / 多账号并行**
