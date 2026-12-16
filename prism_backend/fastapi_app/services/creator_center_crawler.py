@@ -68,7 +68,7 @@ def _pct(val: Any) -> Optional[float]:
         return None
     if num < 0:
         return None
-    return round(num * 100.0, 2) if num <= 1.0 else round(num, 2)
+    return round(num * 100.0, 2) if num <= 1.0 and "%" not in str(val) else round(num, 2)
 
 
 def _opt_num(val: Any) -> Optional[int]:
@@ -321,6 +321,28 @@ async def crawl_bilibili_account(account: Dict[str, Any]) -> Dict[str, Any]:
 # ===========================================================================
 
 
+_DOUYIN_COLLECTOR_VERSION = "local-1.5.0"
+
+
+def _douyin_views(raw: Any, mirror: Any, private: bool, extra: Dict[str, Any]) -> Optional[int]:
+    """Both counters refer to the same work list. Never substitute a period metric."""
+    primary, alternate = _opt_num(raw), _opt_num(mirror)
+    if primary is None or primary < 0:
+        primary = alternate if alternate is not None and alternate >= 0 else None
+    if private and primary == 0:
+        extra.update(viewsStatus="private_zero_unverified", reportedViews=0)
+        if alternate is not None:
+            extra["reportedListViews"] = alternate
+        return None
+    return primary
+
+
+def _check_creator_identity(expected: str, *observed: Any) -> None:
+    identities = {str(x).strip() for x in observed if x is not None and str(x).strip()}
+    if expected and identities and expected not in identities:
+        raise RuntimeError("创作者中心账号与已绑定账号不一致，已停止本次写入，请重新核对绑定。")
+
+
 async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
     cookie_data = _read_cookie_for(account)
     cookie_header = _extract_cookie_header(cookie_data, "douyin.com") or _extract_cookie_header(cookie_data)
@@ -333,18 +355,18 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
         "Referer": "https://creator.douyin.com/creator-micro/home",
         "Origin": "https://creator.douyin.com",
     }
-    # 首次全量、之后只补半年：该账号已经采过就用半年窗口，否则不限时间。
-    public_account_id = str(account.get("user_id") or account.get("account_id") or "").strip()
+    # Older local collectors stored unchecked private zeros, including older works.
+    bound_id = str(account.get("user_id") or "").strip()
+    public_account_id = bound_id or str(account.get("account_id") or "").strip()
     account_name = str(account.get("name") or public_account_id).strip()
-    already = 0
+    cutoff_sec = 0
     try:
-        already = int(
-            OfficialMediaStore().works_count_for(
-                platform="douyin", public_account_id=public_account_id)
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[CreatorCrawler] douyin 历史数据查询失败，按首次全量处理: {exc}")
-    cutoff_sec = _six_months_ago_ts() if already > 0 else 0
+        if OfficialMediaStore().has_collected_works(
+            platform="douyin", public_account_id=public_account_id, collector_version=_DOUYIN_COLLECTOR_VERSION,
+        ):
+            cutoff_sec = _six_months_ago_ts()
+    except Exception:
+        logger.warning("[CreatorCrawler] 抖音历史版本不可用，按首次全量处理")
     started_at = datetime.now().isoformat(timespec="seconds")
 
     works: List[Dict[str, Any]] = []
@@ -384,6 +406,9 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                     raise RuntimeError(j.get("status_msg") or "抖音创作者中心未返回作品（请确认登录态）")
                 break
             hit_old = False
+            # The parallel list is keyed by work ID. Its order is not guaranteed.
+            by_work = {str(row["id"]): row.get("metrics") or {} for row in (j.get("items") or [])
+                       if isinstance(row, dict) and row.get("id")}
             for item in aweme_list:
                 wid = str(item.get("aweme_id") or item.get("item_id") or "").strip()
                 if not wid or wid in seen:
@@ -394,7 +419,9 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                     continue
                 seen.add(wid)
                 author = item.get("author") or {}
-                if author.get("unique_id") or author.get("short_id"):
+                _check_creator_identity(bound_id, author.get("unique_id"), author.get("short_id"),
+                                        author.get("uid"), author.get("sec_uid"))
+                if not bound_id and (author.get("unique_id") or author.get("short_id")):
                     public_account_id = str(author.get("unique_id") or author.get("short_id"))
                 if author.get("nickname"):
                     account_name = str(author.get("nickname"))
@@ -407,6 +434,8 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 duration = round(raw_dur / 1000) if raw_dur and raw_dur > 10000 else raw_dur
 
                 extra: Dict[str, Any] = {}
+                private = (item.get("status") or {}).get("private_status") == 1
+                views = _douyin_views(s.get("play_count"), by_work.get(wid, {}).get("view_count"), private, extra)
                 if s.get("avg_play_duration") is not None:
                     extra["avgPlayTimeSec"] = _opt_float(s.get("avg_play_duration"))
                 if s.get("finish_rate") is not None or s.get("play_over_rate") is not None:
@@ -430,8 +459,8 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                         "duration": duration,
                         "publishedAt": datetime.fromtimestamp(ctime).isoformat(timespec="seconds") if ctime else None,
                         "publishStatus": "已发布",
-                        "visibility": "仅自己可见" if (item.get("status") or {}).get("private_status") == 1 else "公开",
-                        "views": _opt_num(s.get("play_count")),
+                        "visibility": "仅自己可见" if private else "公开",
+                        "views": views,
                         "likes": _opt_num(s.get("digg_count")),
                         "comments": _opt_num(s.get("comment_count")),
                         "shares": _opt_num(s.get("share_count")),
@@ -584,33 +613,31 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                     elif eng == "publish_cnt":
                         cur["extraMetrics"]["publishedVideos"] = iv
 
-        for base_url in (
-            "https://creator.douyin.com/janus/douyin/creator/data/overview/dashboard",
-            "https://creator.douyin.com/janus/douyin/creator/data/overview/dashboard/fans",
-        ):
-            for span in (180, 90, 30):
-                try:
-                    dr = await client.get(f"{base_url}?recent_days={span}")
-                    if dr.status_code == 200:
-                        metrics = (dr.json() or {}).get("metrics")
-                        if metrics:
-                            apply_metrics(metrics)
-                            break
-                except Exception:
-                    continue
+        # The long window can return only total_fans_cnt. Always request the
+        # 30-day performance series as well, even when the long call succeeded.
+        dashboard = "https://creator.douyin.com/janus/douyin/creator/data/overview/dashboard"
+        for path, span in ((dashboard, 180), (dashboard, 30), (dashboard + "/fans", 30)):
+            try:
+                dr = await client.get(f"{path}?recent_days={span}")
+                if dr.status_code == 200:
+                    apply_metrics((dr.json() or {}).get("metrics") or [])
+            except (httpx.HTTPError, TypeError, ValueError, AttributeError):
+                logger.warning("[CreatorCrawler] 抖音部分日报未返回可用数据")
 
     daily = sorted(day_map.values(), key=lambda x: x["statDate"])
     if not works and not daily:
         raise RuntimeError("抖音创作者中心未返回数据，请先检查抖音账号登录态后重试")
 
+    window = "近半年增量" if cutoff_sec else "全量核对"
+    uncertain = sum(w["extraMetrics"].get("viewsStatus") == "private_zero_unverified" for w in works)
     return {
         "runId": f"local_dy_{secrets.token_hex(6)}",
         "platform": "douyin",
         "publicAccountId": public_account_id,
         "accountName": account_name,
         "sourcePage": "https://creator.douyin.com/creator-micro/home",
-        "windowLabel": f"本地爬虫 · 抖音近半年{len(works)}篇作品 + {len(daily)}天日报",
-        "collectorVersion": "local-1.3.0",
+        "windowLabel": f"本地爬虫 · 抖音{window} {len(works)} 条，{uncertain} 条私密零播放待核实，{len(daily)} 天日报",
+        "collectorVersion": _DOUYIN_COLLECTOR_VERSION,
         "startedAt": started_at,
         "works": works,
         "daily": daily,
@@ -796,6 +823,81 @@ async def _load_more_xhs_notes(page, works: Dict[str, Any], total: Optional[int]
             break
 
 
+def _xhs_followers(home: Dict[str, Any], observed: set[str]) -> Optional[int]:
+    """Use the creator's own profile total, never recommendations or net growth."""
+    owner = str(home.get("red_num") or "").strip()
+    if not owner or owner not in observed:
+        return None
+    value = _opt_num(home.get("fans_count"))
+    return value if value is not None and value >= 0 else None
+
+
+def _xhs_apply_analysis(works: Dict[str, Any], reports: Dict[str, Any]) -> int:
+    """Attach metrics solely by note ID, preserving the management list's counters."""
+    matched = 0
+    for wid, data in reports.items():
+        if wid not in works:
+            continue
+        target = works[wid]
+        extra = target.setdefault("extraMetrics", {})
+        fields = (
+            ("exposureCount", _opt_num, ("imp_count", "exposure_count")),
+            ("coverCtr", _pct, ("coverClickRate", "cover_click_rate", "click_rate")),
+            ("avgPlayTimeSec", _opt_float, ("avg_view_time", "view_time_avg")),
+            ("followCount", _opt_num, ("increase_fans_count", "new_fans")),
+            ("danmaku", _opt_num, ("danmaku_count",)),
+        )
+        for dst, parse, aliases in fields:
+            raw = next((data[k] for k in aliases if data.get(k) is not None), None)
+            parsed = parse(raw)
+            if parsed is not None:
+                extra[dst] = parsed
+        if "exposureCount" in extra:
+            target["exposureCount"] = extra["exposureCount"]
+        if any(extra.get(field[0]) is not None for field in fields[:4]):
+            matched += 1
+        for key, name in (("views", "read_count"), ("likes", "like_count"), ("comments", "comment_count"),
+                          ("favorites", "fav_count"), ("shares", "share_count")):
+            if target.get(key) is None:
+                target[key] = _opt_num(data.get(name))
+    return matched
+
+
+async def _xhs_expand_analysis(page, reports: Dict[str, Any], total: list[int]) -> None:
+    """Select a supported 180-day publication range in the dashboard; no API replay."""
+    start = page.locator(".d-daterangepicker-input-start input")
+    end = page.locator(".d-daterangepicker-input-end input")
+    if await start.count() != 1 or await end.count() != 1:
+        return
+    last_day = datetime.strptime(await end.input_value(), "%Y-%m-%d").date()
+    first = (last_day - timedelta(days=179)).isoformat()
+    if await start.input_value() != first:
+        async with page.expect_response(
+            lambda r: "/api/galaxy/creator/datacenter/note/analyze/list" in r.url, timeout=9000,
+        ):
+            await start.fill(first, timeout=3000)
+            await start.press("Enter", timeout=3000)
+        await asyncio.sleep(0.5)
+    # Only use explicit next-page controls inside the active analytics table.
+    for _ in range(40):
+        if not total or not reports or len(reports) >= total[0]:
+            break
+        btn = page.get_by_role("button", name="下一页", exact=True)
+        if await btn.count() != 1 or not await btn.is_enabled() or not await btn.is_visible():
+            break
+        before = len(reports)
+        async with page.expect_response(
+            lambda r: "/api/galaxy/creator/datacenter/note/analyze/list" in r.url, timeout=9000,
+        ):
+            await btn.click(timeout=3000)
+        for _ in range(12):
+            await asyncio.sleep(0.25)
+            if len(reports) > before:
+                break
+        if len(reports) <= before:
+            break
+
+
 async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
     """通过 Prism 内嵌浏览器上下文加载账号 Cookie，抓取小红书创作者中心笔记与 30 天日报。"""
     from pathlib import Path  # noqa: PLC0415
@@ -810,12 +912,16 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
 
     state = json.loads(cookie_path.read_text(encoding="utf-8"))
     started_at = datetime.now().isoformat(timespec="seconds")
-    public_account_id = str(account.get("user_id") or account.get("account_id") or "").strip()
+    bound_id = str(account.get("user_id") or "").strip()
+    public_account_id = bound_id or str(account.get("account_id") or "").strip()
     account_name = str(account.get("name") or public_account_id).strip()
 
     works_map: Dict[str, Dict[str, Any]] = {}
     day_map: Dict[str, Dict[str, Any]] = {}
-    user_info_ok = False
+    profiles: list[set[str]] = []
+    home: Dict[str, Any] = {}
+    reports: Dict[str, Any] = {}
+    report_total: list[int] = []
     expected_notes: Optional[int] = None
 
     pw = await async_playwright().start()
@@ -881,34 +987,23 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 nv = _opt_num(note.get(src_k))
                 if nv is not None:
                     existing[dst_k] = nv
-            ex = existing["extraMetrics"]
-            imp = _opt_num(note.get("imp_count") if note.get("imp_count") is not None else note.get("exposure_count"))
-            if imp is not None:
-                ex["exposureCount"] = imp
-                existing["exposureCount"] = imp
-            ctr = _pct(next((note[k] for k in ("coverClickRate", "cover_click_rate", "click_rate")
-                             if note.get(k) is not None), None))
-            if ctr is not None:
-                ex["coverCtr"] = ctr
-            avg_t = _opt_float(note.get("avg_view_time") if note.get("avg_view_time") is not None else note.get("view_time_avg"))
-            if avg_t is not None:
-                ex["avgPlayTimeSec"] = avg_t
-            fans_inc = _opt_num(note.get("increase_fans_count") if note.get("increase_fans_count") is not None else note.get("new_fans"))
-            if fans_inc is not None:
-                ex["followCount"] = fans_inc
             works_map[wid] = existing
 
         async def _on_resp(resp):
-            nonlocal public_account_id, account_name, user_info_ok, expected_notes
+            nonlocal public_account_id, account_name, expected_notes
             u = resp.url
             try:
                 if "/api/galaxy/user/info" in u:
                     j = await resp.json()
                     data = j.get("data") if j.get("code") == 0 else None
                     if isinstance(data, dict) and (data.get("redId") or data.get("userId")):
-                        user_info_ok = True
-                        public_account_id = str(data.get("redId") or data.get("userId") or public_account_id)
+                        profiles.append({str(data[k]).strip() for k in ("redId", "userId") if data.get(k)})
+                        public_account_id = bound_id or str(data.get("redId") or data.get("userId"))
                         account_name = str(data.get("userName") or account_name)
+                elif "/api/galaxy/creator/home/personal_info" in u:
+                    j = await resp.json()
+                    if j.get("code") == 0 and isinstance(j.get("data"), dict):
+                        home.update({k: j["data"].get(k) for k in ("red_num", "fans_count")})
                 elif "/api/galaxy/v2/creator/note/user/posted" in u:
                     j = await resp.json()
                     posted = j.get("data") or {}
@@ -921,30 +1016,54 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 elif "/api/galaxy/creator/datacenter/note/analyze/list" in u:
                     j = await resp.json()
                     d = j.get("data") or {}
+                    if j.get("code") != 0:
+                        return
+                    count = _opt_num(d.get("total"))
+                    if count is not None:
+                        report_total[:] = [count]
                     for n in d.get("note_infos") or d.get("list") or []:
                         if isinstance(n, dict):
-                            _ingest_note(n)
+                            key = str(n.get("id") or n.get("note_id") or "").strip()
+                            if key:
+                                reports[key] = n
                 elif "/api/galaxy/v2/creator/datacenter/account/base" in u:
                     j = await resp.json()
                     _merge_xhs_daily(j.get("data") or {}, day_map)
             except Exception:
-                pass
+                logger.warning("[CreatorCrawler] 小红书部分数据解析失败")
 
         page.on("response", _on_resp)
         for target_url in (
+            "https://creator.xiaohongshu.com/new/home",
             "https://creator.xiaohongshu.com/new/note-manager",
             "https://creator.xiaohongshu.com/statistics/data-analysis",
             "https://creator.xiaohongshu.com/statistics/account/v2",
         ):
-            await page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(3.5)
+            try:
+                await page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(3.5)
+            except Exception:
+                if target_url.endswith("/new/home"):
+                    logger.warning("[CreatorCrawler] 小红书首页不可用，跳过本次总粉丝更新")
+                    continue
+                raise
             if "/login" in (page.url or "").lower():
                 raise RuntimeError("小红书登录态已失效，请在内置电脑或账号管理重新扫码登录")
             if target_url.endswith("/note-manager"):
                 await _load_more_xhs_notes(page, works_map, expected_notes)
 
-        if not user_info_ok and not works_map and not day_map:
-            raise RuntimeError("小红书创作者中心未返回账号信息，请检查登录态或使用内置电脑 Chrome 扩展采集")
+            elif target_url.endswith("/data-analysis"):
+                try:
+                    await _xhs_expand_analysis(page, reports, report_total)
+                except Exception:
+                    logger.warning("[CreatorCrawler] 小红书分析窗口未完整展开，将保留已取得的指标")
+
+        if not profiles:
+            raise RuntimeError("小红书创作者中心未能核实当前账号，已停止本次写入")
+        for ids in profiles:
+            _check_creator_identity(public_account_id, *ids)
+        followers = _xhs_followers(home, set.intersection(*profiles))
+        depth = _xhs_apply_analysis(works_map, reports)
     finally:
         if ctx:
             await ctx.close()
@@ -960,9 +1079,10 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
         "platform": "xiaohongshu",
         "publicAccountId": public_account_id,
         "accountName": account_name,
+        "followersTotal": followers,
         "sourcePage": "https://creator.xiaohongshu.com/new/note-manager",
-        "windowLabel": f"本地爬虫 · 小红书{coverage}篇笔记 + {len(daily)}天日报",
-        "collectorVersion": "local-1.4.0",
+        "windowLabel": f"本地爬虫 · 小红书 {coverage} 篇笔记，{depth} 篇含深度指标，{len(daily)} 天日报",
+        "collectorVersion": "local-1.5.0",
         "startedAt": started_at,
         "works": works,
         "daily": daily,

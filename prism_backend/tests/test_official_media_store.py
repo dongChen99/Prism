@@ -259,3 +259,39 @@ def test_daily_series_anchors_to_latest_stat_date_for_exact_n_days(tmp_path):
     assert len(series_today_7) == 7
     assert series_today_7[0]["statDate"] == (today - timedelta(days=6)).strftime("%Y-%m-%d")
     assert series_today_7[-1]["statDate"] == today.strftime("%Y-%m-%d")
+
+
+def test_daily_series_keeps_unknown_metrics_distinct_from_zero(tmp_path):
+    store = OfficialMediaStore(db_path=tmp_path / "daily.db")
+    store.ingest({
+        "platform": "douyin", "publicAccountId": "first", "accountName": "测试",
+        "daily": [
+            {"statDate": "2026-12-01", "followersTotal": 5},
+            {"statDate": "2026-12-02", "views": 0, "likes": 0, "netFollowers": -1},
+        ],
+    }, sync_to_analytics=False)
+    first, second = store.daily_series(platform="douyin")
+    assert first["views"] is None and first["likes"] is None and first["netFollowers"] is None
+    assert second["views"] == second["likes"] == 0 and second["netFollowers"] == -1
+    assert first["followersTotal"] == 5 and second["followersTotal"] is None
+    summary = store.overview(platform="douyin")["creator_center"]
+    assert summary["daily_views"] == 0 and summary["daily_likes"] == 0
+    assert summary["daily_comments"] is None and summary["profile_visits"] is None
+    store.ingest({
+        "platform": "douyin", "publicAccountId": "second", "accountName": "测试",
+        "daily": [{"statDate": "2026-12-01", "views": 6}],
+    }, sync_to_analytics=False)
+    combined = store.daily_series(platform="douyin")[0]
+    assert combined["accountsReporting"] == 2 and combined["views"] == 6 and combined["likes"] is None
+
+
+def test_incremental_collection_requires_same_account_version_and_works(tmp_path):
+    store = OfficialMediaStore(db_path=tmp_path / "versions.db")
+    account = {"platform": "douyin", "public_account_id": "first", "collector_version": "v2"}
+    payload = {"platform": "douyin", "publicAccountId": "first", "accountName": "测试", "collectorVersion": "v2"}
+    store.ingest(payload, sync_to_analytics=False)
+    assert not store.has_collected_works(**account)
+    store.ingest({**payload, "works": [{"workId": "sample", "views": 5}]}, sync_to_analytics=False)
+    assert store.has_collected_works(**account)
+    for other in ({"platform": "channels"}, {"public_account_id": "second"}, {"collector_version": "v3"}):
+        assert not store.has_collected_works(**{**account, **other})

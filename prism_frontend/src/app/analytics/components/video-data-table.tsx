@@ -423,7 +423,7 @@ export function VideoDataTable({
                         {hasNumericMetric(video.playCount) ? (
                           <span className="font-medium text-foreground">{formatCompactNumber(video.playCount)}</span>
                         ) : (
-                          <span className="text-[11px] text-muted-foreground/70">未取得</span>
+                          <span className="text-[11px] text-muted-foreground" title="播放量待核实，已从播放统计和互动率中排除">待核实</span>
                         )}
                       </TableCell>
                     )}
@@ -538,7 +538,6 @@ export function VideoDataTable({
         >
           {selectedVideo && (() => {
             const meta = getPlatformMeta(selectedVideo.platform)
-            const totalInter = videoInteractions(selectedVideo)
             const er = videoEngagementRate(selectedVideo)
             return (
               <div className="space-y-5">
@@ -576,7 +575,7 @@ export function VideoDataTable({
                       label: "播放量",
                       value: hasNumericMetric(selectedVideo.playCount)
                         ? formatExactNumber(selectedVideo.playCount)
-                        : "未取得",
+                        : "待核实",
                     },
                     { label: "点赞", value: formatExactNumber(selectedVideo.likeCount) },
                     { label: "评论", value: formatExactNumber(selectedVideo.commentCount) },
@@ -589,7 +588,7 @@ export function VideoDataTable({
                     },
                     {
                       label: "综合互动率",
-                      value: er !== null ? `${er.toFixed(2)}%` : `${formatCompactNumber(totalInter)} 互动`,
+                      value: er !== null ? `${er.toFixed(2)}%` : "—",
                     },
                   ].map((cell) => (
                     <div key={cell.label} className="bg-card px-3 py-2.5">
@@ -602,6 +601,12 @@ export function VideoDataTable({
                     </div>
                   ))}
                 </div>
+
+                {!hasNumericMetric(selectedVideo.playCount) && (
+                  <p className="text-xs text-muted-foreground">
+                    播放量待核实，该作品暂不计入播放量、平均播放量和互动率。
+                  </p>
+                )}
 
                 {/* Full caption */}
                 <div className="space-y-1.5 border border-border bg-card p-3">

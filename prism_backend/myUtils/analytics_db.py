@@ -278,7 +278,8 @@ def get_analytics_summary(
                 COALESCE(SUM(like_count), 0) as total_likes,
                 COALESCE(SUM(comment_count), 0) as total_comments,
                 COALESCE(SUM(collect_count), 0) as total_collects,
-                COALESCE(AVG(play_count), 0) as avg_play_count
+                AVG(play_count) as avg_play_count,
+                COUNT(play_count) as plays_covered
             FROM video_analytics
             {where_clause}
         """, params)
@@ -291,7 +292,8 @@ def get_analytics_summary(
             "totalLikes": row[2],
             "totalComments": row[3],
             "totalCollects": row[4],
-            "avgPlayCount": round(row[5], 2)
+            "avgPlayCount": round(row[5], 2) if row[5] is not None else (None if row[0] else 0),
+            "playsCovered": row[6],
         }
 
 
@@ -443,6 +445,38 @@ def update_video_analytics(db_path: Path, video_id: int, data: Dict):
 _METRICS = ("play_count", "like_count", "comment_count", "collect_count", "share_count")
 
 
+def resolve_private_douyin_views(previous: Optional[int], metadata: Dict) -> tuple[Optional[int], Dict]:
+    """Keep the platform's original zero separate from a prior positive reading."""
+    if previous is not None and previous > 0:
+        return previous, {
+            **metadata, "viewsStatus": "historical_positive", "viewsSource": "historical", "reportedViews": 0,
+        }
+    return None, {**metadata, "viewsStatus": "private_zero_unverified", "reportedViews": 0}
+
+
+def _merge_douyin_plays(params: Dict, previous, creator: bool) -> None:
+    """Run inside the owner-keyed write lock. Never infer plays from interactions."""
+    if params["play_count"] not in (None, 0, "0"):
+        return
+    old_plays = previous[0] if previous else None
+    if creator:
+        incoming = json.loads(params["raw_data"])
+        if incoming.get("viewsStatus") == "private_zero_unverified":
+            plays, metadata = resolve_private_douyin_views(old_plays, incoming)
+            params.update(play_count=plays, unknown_plays=plays is None, raw_data=json.dumps(metadata))
+        return
+    if previous is None:
+        return
+    try:
+        stored = json.loads(previous[1] or "{}")
+    except (TypeError, ValueError):
+        return
+    if isinstance(stored, dict) and stored.get("publicAccountId"):
+        # A public feed can omit plays or report a placeholder zero. Keep the
+        # creator reading (including NULL) and its provenance across refreshes.
+        params.update(play_count=old_plays, unknown_plays=old_plays is None, raw_data=previous[1])
+
+
 def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str, data: Dict) -> int:
     """
     Atomically insert or update one row keyed by (platform, video_id, account_id).
@@ -450,9 +484,11 @@ def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str
 
     - Ownership: a row owned by another account is never reassigned; the same
       video under a different account is its own row. An unowned legacy row
-      (account_id NULL) is claimed by the first account that collects it.
+      (account_id NULL) is claimed by the first account that collects it,
+      except for Douyin creator records, which always require an exact owner.
     - Metrics: None / missing keeps the stored value; explicit 0 writes 0;
-      a brand-new row stores 0 for missing metrics.
+      a brand-new row stores 0 for missing metrics. Douyin private works
+      with an unverified zero keep NULL or a previous positive reading.
     """
     platform = (platform or "").lower()
     video_id = str(video_id or "").strip()
@@ -462,7 +498,9 @@ def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str
     if account_id is not None and str(account_id).strip() == "":
         account_id = None
 
+    douyin_creator = platform == "douyin" and data.get("source") == "creator_center"
     params = {
+        "unknown_plays": False,
         "task_id": data.get("task_id"),
         "account_id": account_id,
         "platform": platform,
@@ -478,6 +516,10 @@ def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str
         **{metric: data.get(metric) for metric in _METRICS},
     }
     key_where = "platform = :platform AND video_id = :video_id AND IFNULL(account_id, '') = IFNULL(:account_id, '')"
+    if platform == "douyin" and account_id is not None:
+        # Older tables use INTEGER affinity. Wrapping the column in IFNULL
+        # makes a stored numeric owner fail comparison with its string ID.
+        key_where = "platform = :platform AND video_id = :video_id AND account_id = :account_id"
     update_sql = """
                     task_id = COALESCE(:task_id, task_id),
                     video_url = COALESCE(:video_url, video_url),
@@ -485,7 +527,7 @@ def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str
                     thumbnail = COALESCE(:thumbnail, thumbnail),
                     publish_date = COALESCE(:publish_date, publish_date),
                     collected_at = :collected_at,
-                    play_count = COALESCE(:play_count, play_count),
+                    play_count = CASE WHEN :unknown_plays THEN NULL ELSE COALESCE(:play_count, play_count) END,
                     like_count = COALESCE(:like_count, like_count),
                     comment_count = COALESCE(:comment_count, comment_count),
                     collect_count = COALESCE(:collect_count, collect_count),
@@ -502,7 +544,8 @@ def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str
             ) VALUES (
                 :task_id, :account_id, :platform, :video_id, :video_url,
                 :title, :thumbnail, :publish_date, :collected_at,
-                COALESCE(:play_count, 0), COALESCE(:like_count, 0), COALESCE(:comment_count, 0),
+                CASE WHEN :unknown_plays THEN NULL ELSE COALESCE(:play_count, 0) END,
+                COALESCE(:like_count, 0), COALESCE(:comment_count, 0),
                 COALESCE(:collect_count, 0), COALESCE(:share_count, 0), :match_confidence, :raw_data, :duration
             )"""
 
@@ -512,8 +555,14 @@ def upsert_video_analytics_by_key(db_path: Path, *, platform: str, video_id: str
         conn.execute("BEGIN IMMEDIATE")
         try:
             if account_id is not None:
-                owned = conn.execute(f"SELECT 1 FROM video_analytics WHERE {key_where} LIMIT 1", params).fetchone()
-                if not owned:
+                fields = "play_count, raw_data" if platform == "douyin" else "1"
+                owned = conn.execute(
+                    f"SELECT {fields} FROM video_analytics WHERE {key_where} "
+                    "ORDER BY last_updated DESC, id DESC LIMIT 1", params
+                ).fetchone()
+                if platform == "douyin":
+                    _merge_douyin_plays(params, owned, douyin_creator)
+                if not owned and not douyin_creator:
                     conn.execute(
                         """
                         UPDATE video_analytics SET account_id = :account_id

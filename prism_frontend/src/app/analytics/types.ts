@@ -24,7 +24,8 @@ export interface AnalyticsSummary {
     totalLikes: number
     totalComments: number
     totalCollects: number
-    avgPlayCount: number
+    avgPlayCount: number | null
+    playsCovered?: number
 }
 
 export interface RawChartPoint {
@@ -43,7 +44,7 @@ export interface AggregatedChartBucket {
     bucketKey: string
     label: string
     fullLabel: string
-    playCount: number
+    playCount: number | null
     likeCount: number
     commentCount: number
     collectCount: number

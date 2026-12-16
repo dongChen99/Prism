@@ -11,8 +11,7 @@ import { AccountLeaderboardItem, PlatformBreakdownItem, VideoAnalytics } from ".
 import {
   formatCompactNumber,
   getPlatformMeta,
-  hasNumericMetric,
-  safeNumber,
+  getTopVideos,
   videoInteractions,
 } from "../lib/analytics-metrics"
 
@@ -30,6 +29,12 @@ interface PlatformBreakdownProps {
 type RightTab = "top_videos" | "accounts"
 type TopSort = "interaction" | "play" | "like" | "collect"
 
+function playSummary({ playsCoveredCount, videoCount, totalPlays }: PlatformBreakdownItem | AccountLeaderboardItem) {
+  if (!playsCoveredCount) return "待核实"
+  const count = formatCompactNumber(totalPlays)
+  return playsCoveredCount === videoCount ? count : `${count}（覆盖 ${playsCoveredCount}/${videoCount} 条）`
+}
+
 export function PlatformBreakdown({
   platforms,
   accounts,
@@ -46,21 +51,10 @@ export function PlatformBreakdown({
   const maxInteractions = Math.max(1, ...platforms.map((p) => p.totalInteractions))
   const maxAccountInteractions = Math.max(1, ...accounts.map((a) => a.totalInteractions))
 
-  const topVideos = [...videos]
-    .sort((a, b) => {
-      if (topSort === "play") {
-        const av = hasNumericMetric(a.playCount) ? a.playCount : -1
-        const bv = hasNumericMetric(b.playCount) ? b.playCount : -1
-        return bv - av || videoInteractions(b) - videoInteractions(a)
-      }
-      if (topSort === "like") return safeNumber(b.likeCount) - safeNumber(a.likeCount)
-      if (topSort === "collect") return safeNumber(b.collectCount) - safeNumber(a.collectCount)
-      return videoInteractions(b) - videoInteractions(a)
-    })
-    .slice(0, 5)
+  const topVideos = getTopVideos(videos, topSort)
 
   const metricLabelOf = (video: VideoAnalytics): string => {
-    if (topSort === "play") return hasNumericMetric(video.playCount) ? formatCompactNumber(video.playCount) : "未取得"
+    if (topSort === "play") return formatCompactNumber(video.playCount)
     if (topSort === "like") return formatCompactNumber(video.likeCount)
     if (topSort === "collect") return formatCompactNumber(video.collectCount)
     return formatCompactNumber(videoInteractions(video))
@@ -135,7 +129,7 @@ export function PlatformBreakdown({
                           <span>
                             播放{" "}
                             <strong className="font-medium text-foreground/90">
-                              {item.playsCoveredCount > 0 ? formatCompactNumber(item.totalPlays) : "未取得"}
+                              {playSummary(item)}
                             </strong>
                           </span>
                           <span>
@@ -354,7 +348,7 @@ export function PlatformBreakdown({
                         </div>
                         <p className="mt-0.5 font-terminal text-[10px] tabular-nums text-muted-foreground">
                           {account.videoCount} 条作品 · 播放{" "}
-                          {account.playsCoveredCount > 0 ? formatCompactNumber(account.totalPlays) : "未取得"}
+                          {playSummary(account)}
                         </p>
                       </div>
                     </div>

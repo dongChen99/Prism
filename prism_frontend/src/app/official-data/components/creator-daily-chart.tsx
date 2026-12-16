@@ -15,7 +15,7 @@ import {
 import { BarChart2, BarChart3, LineChart as LineChartIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { DailyTelemetryPoint, formatCompact, formatExact } from "../types"
+import { DailyTelemetryPoint, formatCompact, formatExact, formatIncrease } from "../types"
 
 type DailyMetricKey =
   | "views"
@@ -43,11 +43,13 @@ interface TooltipPayloadItem {
 function DailyTooltip({
   active,
   payload,
+  platform,
   metric,
   label,
 }: {
   active?: boolean
   payload?: TooltipPayloadItem[]
+  platform?: string
   metric: DailyMetricKey
   label: string
 }) {
@@ -79,7 +81,7 @@ function DailyTooltip({
         <div className="flex justify-between gap-2">
           <span className="text-muted-foreground">净增粉丝</span>
           <span className="text-foreground/90">
-            {pt.netFollowers > 0 ? `+${pt.netFollowers}` : pt.netFollowers}
+            {formatIncrease(pt.netFollowers)}
           </span>
         </div>
         <div className="flex justify-between gap-2">
@@ -88,17 +90,17 @@ function DailyTooltip({
             {pt.followersTotal !== null ? formatCompact(pt.followersTotal) : "—"}
           </span>
         </div>
-        {(pt.coinCount > 0 || pt.danmakuCount > 0) && (
-          <>
-            <div className="flex justify-between gap-2">
-              <span className="text-muted-foreground">硬币</span>
-              <span className="text-foreground/90">{formatCompact(pt.coinCount)}</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-muted-foreground">弹幕</span>
-              <span className="text-foreground/90">{formatCompact(pt.danmakuCount)}</span>
-            </div>
-          </>
+        {(platform === "bilibili" || (!platform && pt.coinCount != null && pt.coinCount > 0)) && (
+          <div className="flex justify-between gap-2">
+            <span className="text-muted-foreground">硬币</span>
+            <span className="text-foreground/90">{formatCompact(pt.coinCount)}</span>
+          </div>
+        )}
+        {(platform === "bilibili" || (pt.danmakuCount != null && pt.danmakuCount > 0)) && (
+          <div className="flex justify-between gap-2">
+            <span className="text-muted-foreground">弹幕</span>
+            <span className="text-foreground/90">{formatCompact(pt.danmakuCount)}</span>
+          </div>
         )}
       </div>
     </div>
@@ -138,20 +140,20 @@ function buildContinuousDailySeries(data: DailyTelemetryPoint[], days: number): 
     } else {
       result.push({
         statDate: key,
-        views: 0,
-        likes: 0,
-        comments: 0,
-        shares: 0,
-        favorites: 0,
+        views: null,
+        likes: null,
+        comments: null,
+        shares: null,
+        favorites: null,
         followersTotal: null,
-        netFollowers: 0,
-        newFollowers: 0,
-        unfollows: 0,
-        profileVisits: 0,
-        publishedCount: 0,
-        recommendations: 0,
-        coinCount: 0,
-        danmakuCount: 0,
+        netFollowers: null,
+        newFollowers: null,
+        unfollows: null,
+        profileVisits: null,
+        publishedCount: null,
+        recommendations: null,
+        coinCount: null,
+        danmakuCount: null,
         accountsReporting: 0,
       })
     }
@@ -178,12 +180,14 @@ function buildUniformTicks(series: DailyTelemetryPoint[]): string[] | undefined 
 }
 
 export function CreatorDailyChart({
+  platform,
   data,
   loading,
   days,
   onDaysChange,
   onOpenSetup,
 }: {
+  platform?: string
   data: DailyTelemetryPoint[]
   loading: boolean
   days: number
@@ -197,8 +201,9 @@ export function CreatorDailyChart({
   const xTicks = useMemo(() => buildUniformTicks(chartData), [chartData])
 
   const metricLabel = DAILY_METRICS.find((m) => m.key === metric)?.label || "数据"
-  const totalVal = chartData.reduce((sum, pt) => sum + (pt[metric] || 0), 0)
-  const peakVal = chartData.length > 0 ? Math.max(...chartData.map((pt) => pt[metric] || 0)) : 0
+  const values = chartData.map((pt) => pt[metric]).filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+  const totalVal = values.length ? values.reduce((sum, value) => sum + value, 0) : null
+  const peakVal = values.length ? Math.max(...values) : null
 
   const formatAxis = (v: number) => {
     if (Math.abs(v) >= 10000) return `${(v / 10000).toFixed(1)}w`
@@ -217,7 +222,7 @@ export function CreatorDailyChart({
             近 {days} 天累计{" "}
             <span className="font-terminal tabular-nums text-foreground">{formatExact(totalVal)}</span> · 单日峰值{" "}
             <span className="font-terminal tabular-nums text-foreground">{formatExact(peakVal)}</span> · 有数据{" "}
-            {data.length}/{days} 天
+            {values.length}/{days} 天
             {chartData.length > 0 && (
               <>
                 {" "}
@@ -294,12 +299,12 @@ export function CreatorDailyChart({
           <div className="flex h-[280px] items-center justify-center text-xs text-muted-foreground">
             正在读取创作者中心日级报表…
           </div>
-        ) : data.length === 0 ? (
+        ) : values.length === 0 ? (
           <div className="flex h-[280px] flex-col items-center justify-center gap-2.5 border border-dashed border-border bg-black/40 px-4 text-center">
             <div className="flex h-10 w-10 items-center justify-center border border-border bg-card">
               <BarChart3 className="h-5 w-5 text-muted-foreground" />
             </div>
-            <p className="text-sm font-medium text-foreground/90">暂无日级运营数据</p>
+            <p className="text-sm font-medium text-foreground/90">暂无{metricLabel}数据</p>
             <button
               type="button"
               onClick={onOpenSetup}
@@ -334,7 +339,7 @@ export function CreatorDailyChart({
                   />
                   <Tooltip
                     cursor={{ fill: "rgba(255,255,255,0.04)" }}
-                    content={<DailyTooltip metric={metric} label={metricLabel} />}
+                    content={<DailyTooltip platform={platform} metric={metric} label={metricLabel} />}
                   />
                   <Bar dataKey={metric} fill="rgba(255,255,255,0.88)" maxBarSize={24} animationDuration={400} />
                 </BarChart>
@@ -367,7 +372,7 @@ export function CreatorDailyChart({
                   />
                   <Tooltip
                     cursor={{ stroke: "rgba(255,255,255,0.3)", strokeWidth: 1 }}
-                    content={<DailyTooltip metric={metric} label={metricLabel} />}
+                    content={<DailyTooltip platform={platform} metric={metric} label={metricLabel} />}
                   />
                   <Area
                     type="monotone"
@@ -375,7 +380,7 @@ export function CreatorDailyChart({
                     stroke="#ffffff"
                     strokeWidth={1.75}
                     fill={`url(#official-daily-${metric})`}
-                    dot={chartData.length <= 16 ? { r: 2.5, fill: "#000000", stroke: "#ffffff", strokeWidth: 1.5 } : false}
+                    dot={values.length <= 16 ? { r: 2.5, fill: "#000000", stroke: "#ffffff", strokeWidth: 1.5 } : false}
                     activeDot={{ r: 4.5, stroke: "#ffffff", strokeWidth: 2, fill: "#000000" }}
                     animationDuration={400}
                   />

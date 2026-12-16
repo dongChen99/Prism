@@ -26,7 +26,7 @@ interface AnalyticsChartProps {
 
 interface CustomTooltipProps {
   active?: boolean
-  payload?: Array<{ payload: AggregatedChartBucket; value: number }>
+  payload?: Array<{ payload: AggregatedChartBucket; value: number | null }>
   dataKey: AnalyticsChartProps["dataKey"]
   title: string
   unit: string
@@ -36,6 +36,7 @@ function ChartTooltipContent({ active, payload, dataKey, title, unit }: CustomTo
   if (!active || !payload || payload.length === 0) return null
   const bucket = payload[0]?.payload
   if (!bucket) return null
+  const noPlaysLabel = bucket.videoCount ? "待核实" : "—"
 
   return (
     <div className="min-w-[190px] border border-border bg-black/95 px-3 py-2.5 text-xs shadow-2xl">
@@ -51,16 +52,21 @@ function ChartTooltipContent({ active, payload, dataKey, title, unit }: CustomTo
       <div className="flex items-baseline justify-between gap-4 py-0.5">
         <span className="text-muted-foreground">{title}</span>
         <span className="font-terminal text-sm font-semibold tabular-nums text-foreground">
-          {formatExactNumber(bucket[dataKey])}
+          {bucket[dataKey] === null ? noPlaysLabel : formatExactNumber(bucket[dataKey])}
           {unit ? <span className="ml-0.5 text-[10px] font-normal text-muted-foreground">{unit}</span> : null}
         </span>
       </div>
 
+      {bucket.playsCoveredCount < bucket.videoCount && (
+        <p className="text-[11px] text-muted-foreground">
+          播放量覆盖 {bucket.playsCoveredCount}/{bucket.videoCount} 条作品
+        </p>
+      )}
       <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 border-t border-border/60 pt-2 text-[11px] tabular-nums">
         <div className="flex items-center justify-between gap-2">
           <span className="text-muted-foreground">播放</span>
           <span className="text-foreground/90">
-            {bucket.playsCoveredCount > 0 ? formatCompactNumber(bucket.playCount) : "未取得"}
+            {bucket.playsCoveredCount > 0 ? formatCompactNumber(bucket.playCount) : noPlaysLabel}
           </span>
         </div>
         <div className="flex items-center justify-between gap-2">
@@ -130,6 +136,7 @@ export function AnalyticsChart({
         domain={[0, "auto"]}
       />
       <Tooltip
+        filterNull={false}
         cursor={{ stroke: "rgba(255,255,255,0.28)", strokeWidth: 1, fill: "rgba(255,255,255,0.04)" }}
         content={<ChartTooltipContent dataKey={dataKey} title={title} unit={unit} />}
       />

@@ -18,12 +18,15 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/use-toast"
 
+import { noteMetrics, WorkViews } from "../../components/creator-work-metrics"
 import { OfficialBreadcrumb } from "../../components/official-breadcrumb"
 import {
   CREATOR_PLATFORM_ICONS,
   CreatorWorkDetail,
   formatCompact,
   formatExact,
+  formatWithUnit,
+  formatIncrease,
 } from "../../types"
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -107,7 +110,7 @@ export default function OfficialWorkDiagnosticPage() {
               ? detail.completionRate5s
               : null,
           bench:
-            detail.benchmarks.avgBounceRate5s !== null
+            detail.benchmarks.avgBounceRate5s != null
               ? Number((100 - detail.benchmarks.avgBounceRate5s).toFixed(2))
               : null,
           hint:
@@ -117,12 +120,12 @@ export default function OfficialWorkDiagnosticPage() {
         },
         {
           label: "完整完播率",
-          value: detail.fullPlayRate !== null ? detail.fullPlayRate : null,
+          value: detail.fullPlayRate ?? null,
           bench: detail.benchmarks.avgFullPlayRate,
           hint:
-            detail.avgPlayTimeSec !== null
+            detail.avgPlayTimeSec != null
               ? `平均播放时长 ${detail.avgPlayTimeSec}s${detail.duration ? ` / 总长 ${detail.duration}s` : ""}`
-              : "创作者后台未返回完播率",
+              : "创作者后台未返回平均播放时长",
         },
       ]
     : []
@@ -252,59 +255,52 @@ export default function OfficialWorkDiagnosticPage() {
                   账号：{detail.accountName} ({detail.publicAccountId})
                 </span>
                 <span>
-                  入库同步：{detail.updatedAt} · 同平台基准样本 {detail.benchmarks.sampleSize} 条
+                  入库同步：{detail.updatedAt} · 同平台共 {detail.benchmarks.sampleSize} 条作品，各项均值仅含有数据的作品
                 </span>
               </div>
             </div>
           </section>
 
-          {/* 12-Cell Professional Diagnostic Bento */}
           <section className="grid grid-cols-2 gap-px border border-border bg-border sm:grid-cols-3 lg:grid-cols-6">
             {[
               {
                 label: "播放 / 阅读",
-                value: formatExact(detail.views),
-                sub:
-                  detail.benchmarks.avgViews !== null
-                    ? `平台均值 ${formatCompact(detail.benchmarks.avgViews)}`
-                    : undefined,
+                value: <WorkViews work={detail} />,
+                sub: detail.benchmarks.avgViews != null
+                  ? `平台均值 ${formatCompact(detail.benchmarks.avgViews)}${detail.benchmarks.viewsSampleSize != null ? `（${detail.benchmarks.viewsSampleSize} 条）` : ""}`
+                  : undefined,
               },
-              {
-                label: "5秒跳出率",
-                value:
-                  detail.bounceRate5s !== null && detail.bounceRate5s !== undefined
-                    ? `${detail.bounceRate5s}%`
-                    : "待采",
-                sub:
-                  detail.benchmarks.avgBounceRate5s !== null
+              ...(platform === "xiaohongshu" ? noteMetrics(detail) : [
+                {
+                  label: "5秒跳出率",
+                  value: formatWithUnit(detail.bounceRate5s, "%"),
+                  sub: detail.benchmarks.avgBounceRate5s != null
                     ? `平台均值 ${detail.benchmarks.avgBounceRate5s}%`
-                    : "越低越好",
-              },
-              {
-                label: "完整完播率",
-                value: detail.fullPlayRate !== null ? `${detail.fullPlayRate}%` : "待采",
-                sub:
-                  detail.benchmarks.avgFullPlayRate !== null
+                    : undefined,
+                },
+                {
+                  label: "完整完播率",
+                  value: formatWithUnit(detail.fullPlayRate, "%"),
+                  sub: detail.benchmarks.avgFullPlayRate != null
                     ? `平台均值 ${detail.benchmarks.avgFullPlayRate}%`
                     : undefined,
-              },
-              {
-                label: "平均播放时长",
-                value: detail.avgPlayTimeSec !== null ? `${detail.avgPlayTimeSec}s` : "待采",
-                sub: detail.duration ? `视频总长 ${detail.duration}s` : undefined,
-              },
-              {
-                label: "封面点击率 CTR",
-                value:
-                  detail.coverCtr !== null && detail.coverCtr !== undefined ? `${detail.coverCtr}%` : "待采",
-                sub:
-                  detail.exposureCount !== null ? `曝光 ${formatCompact(detail.exposureCount)}` : undefined,
-              },
-              {
-                label: "作品涨粉",
-                value: detail.followCount !== null ? `+${formatExact(detail.followCount)}` : "待采",
-                sub: detail.followRate !== null ? `转粉率 ${detail.followRate}%` : undefined,
-              },
+                },
+                {
+                  label: "平均播放时长",
+                  value: formatWithUnit(detail.avgPlayTimeSec, "秒"),
+                  sub: detail.duration != null ? `视频总长 ${detail.duration}秒` : undefined,
+                },
+                {
+                  label: "封面点击率 CTR",
+                  value: formatWithUnit(detail.coverCtr, "%"),
+                  sub: detail.exposureCount != null ? `曝光 ${formatCompact(detail.exposureCount)}` : undefined,
+                },
+                {
+                  label: "作品涨粉",
+                  value: formatIncrease(detail.followCount),
+                  sub: detail.followRate != null ? `转粉率 ${detail.followRate}%` : undefined,
+                },
+              ]),
               { label: "点赞", value: formatExact(detail.likes) },
               { label: "评论", value: formatExact(detail.comments) },
               { label: "收藏", value: formatExact(detail.favorites) },
@@ -312,16 +308,13 @@ export default function OfficialWorkDiagnosticPage() {
               {
                 label: "总互动 · 互动率",
                 value: formatExact(detail.interactions),
-                sub: detail.engagementRate !== null ? `互动率 ${detail.engagementRate}%` : undefined,
+                sub: detail.engagementRate != null ? `互动率 ${detail.engagementRate}%` : undefined,
               },
-              {
-                label: "硬币 / 弹幕",
-                value:
-                  detail.coinCount !== null || detail.danmakuCount !== null
-                    ? `${formatCompact(detail.coinCount)} / ${formatCompact(detail.danmakuCount)}`
-                    : "—",
-                sub: "B站创作中心专属",
-              },
+              ...(platform === "bilibili"
+                ? [{ label: "硬币 / 弹幕", value: `${formatCompact(detail.coinCount)} / ${formatCompact(detail.danmakuCount)}` }]
+                : detail.danmakuCount != null
+                  ? [{ label: "弹幕", value: formatExact(detail.danmakuCount) }]
+                  : []),
             ].map((cell) => (
               <div key={cell.label} className="bg-card px-3.5 py-3">
                 <div className="font-terminal text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -330,8 +323,8 @@ export default function OfficialWorkDiagnosticPage() {
                 <div className="mt-1.5 font-terminal text-base font-semibold tabular-nums text-foreground">
                   {cell.value}
                 </div>
-                {cell.sub && (
-                  <p className="mt-1 truncate font-terminal text-[10px] tabular-nums text-muted-foreground">
+                {"sub" in cell && cell.sub && (
+                  <p className="mt-1 font-terminal text-[10px] tabular-nums text-muted-foreground">
                     {cell.sub}
                   </p>
                 )}
@@ -360,7 +353,7 @@ export default function OfficialWorkDiagnosticPage() {
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">{step.label}</span>
                       <span className="font-terminal text-sm font-semibold tabular-nums text-foreground">
-                        {step.value !== null ? `${step.value}%` : "待创作者后台采集"}
+                        {step.value !== null ? `${step.value}%` : "—"}
                       </span>
                     </div>
                     <div className="h-2 w-full bg-card">
@@ -370,7 +363,7 @@ export default function OfficialWorkDiagnosticPage() {
                     </div>
                     <div className="flex items-center justify-between font-terminal text-[10px] text-muted-foreground">
                       <span>{step.hint}</span>
-                      {step.bench !== null && <span>平台均值 {step.bench}%</span>}
+                      {step.bench != null && <span>平台均值 {step.bench}%</span>}
                     </div>
                   </div>
                 )

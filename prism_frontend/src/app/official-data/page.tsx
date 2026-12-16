@@ -41,6 +41,8 @@ import {
   DailyTelemetryPoint,
   OfficialOverviewData,
   formatCompact,
+  formatIncrease,
+  formatWithUnit,
 } from "./types"
 
 export default function OfficialDataOverviewPage() {
@@ -336,7 +338,7 @@ export default function OfficialDataOverviewPage() {
             {cc ? cc.works_count.toLocaleString() : "—"}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            {cc ? `${cc.accounts_count} 个官方账号 · ${cc.views_covered} 条含播放` : "加载中…"}
+            {cc ? `${cc.accounts_count} 个官方账号 · ${cc.views_covered} 条有播放或阅读数据` : "加载中…"}
           </p>
           <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
             {cc?.last_updated ? `最近同步 ${cc.last_updated}` : "尚未同步"}
@@ -351,10 +353,10 @@ export default function OfficialDataOverviewPage() {
             <Activity className="h-3.5 w-3.5 text-foreground/60" />
           </div>
           <div className="mt-2 font-terminal text-xl font-semibold tabular-nums text-foreground xl:text-2xl">
-            {cc && cc.works_count > 0 ? formatCompact(cc.total_views) : "—"}
+            {cc && cc.views_covered > 0 ? formatCompact(cc.total_views) : "—"}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            近{days}天日报 {cc ? formatCompact(cc.daily_views) : "—"}
+            近{days}天日报 {cc && cc.daily_rows > 0 ? formatCompact(cc.daily_views) : "—"}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
             {cc ? `已沉淀 ${cc.daily_days} 天日级运营快照` : "—"}
@@ -369,24 +371,13 @@ export default function OfficialDataOverviewPage() {
             <Gauge className="h-3.5 w-3.5 text-foreground/60" />
           </div>
           <div className="mt-2 font-terminal text-xl font-semibold tabular-nums text-foreground xl:text-2xl">
-            {cc?.avg_full_play_rate !== null && cc?.avg_full_play_rate !== undefined
-              ? `${cc.avg_full_play_rate}%`
-              : "—"}
+            {formatWithUnit(cc?.avg_full_play_rate, "%")}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            5秒跳出{" "}
-            {cc?.avg_bounce_rate_5s !== null && cc?.avg_bounce_rate_5s !== undefined
-              ? `${cc.avg_bounce_rate_5s}%`
-              : "待采"}{" "}
-            · 均播{" "}
-            {cc?.avg_play_time_sec !== null && cc?.avg_play_time_sec !== undefined
-              ? `${cc.avg_play_time_sec}s`
-              : "待采"}
+            5秒跳出 {formatWithUnit(cc?.avg_bounce_rate_5s, "%")} · 均播 {formatWithUnit(cc?.avg_play_time_sec, "秒")}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            CTR{" "}
-            {cc?.avg_cover_ctr !== null && cc?.avg_cover_ctr !== undefined ? `${cc.avg_cover_ctr}%` : "待采"} · 完播覆盖{" "}
-            {cc?.full_play_covered ?? 0} 条
+            CTR {formatWithUnit(cc?.avg_cover_ctr, "%")} · 完播覆盖 {cc?.full_play_covered ?? "—"} 条
           </p>
         </div>
 
@@ -401,10 +392,10 @@ export default function OfficialDataOverviewPage() {
             {cc && cc.followers_known_accounts > 0 ? formatCompact(cc.followers_total) : "—"}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            近{days}天净增 {cc ? (cc.net_followers >= 0 ? `+${cc.net_followers}` : cc.net_followers) : "—"}
+            近{days}天净增 {cc && cc.daily_rows > 0 ? formatIncrease(cc.net_followers) : "—"}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            主页访问 {cc ? formatCompact(cc.profile_visits) : "—"}
+            主页访问 {cc && cc.daily_rows > 0 ? formatCompact(cc.profile_visits) : "—"}
           </p>
         </div>
 
@@ -528,20 +519,14 @@ export default function OfficialDataOverviewPage() {
                     </div>
                     <div className="mt-1 font-terminal text-sm font-semibold tabular-nums text-foreground">
                       {plat.key === "douyin"
-                        ? plat.avg_bounce_rate_5s !== null && plat.avg_bounce_rate_5s !== undefined
-                          ? `${plat.avg_bounce_rate_5s}%`
-                          : "—"
+                        ? formatWithUnit(plat.avg_bounce_rate_5s, "%")
                         : plat.key === "xiaohongshu"
-                          ? plat.avg_cover_ctr !== null && plat.avg_cover_ctr !== undefined
-                            ? `${plat.avg_cover_ctr}%`
-                            : "—"
+                          ? formatWithUnit(plat.avg_cover_ctr, "%")
                           : plat.key === "bilibili"
                             ? plat.works_count > 0
                               ? `${formatCompact(plat.total_coins)} / ${formatCompact(plat.total_danmaku)}`
                               : "—"
-                            : plat.avg_full_play_rate !== null
-                              ? `${plat.avg_full_play_rate}%`
-                              : "—"}
+                            : formatWithUnit(plat.avg_full_play_rate, "%")}
                     </div>
                   </div>
                   <div className="bg-black/60 px-3 py-2.5">
@@ -550,22 +535,14 @@ export default function OfficialDataOverviewPage() {
                     </div>
                     <div className="mt-1 font-terminal text-sm font-semibold tabular-nums text-foreground">
                       {plat.key === "bilibili"
-                        ? plat.avg_full_play_rate !== null
-                          ? `${plat.avg_full_play_rate}%`
-                          : "—"
-                        : plat.avg_play_time_sec !== null
-                          ? `${plat.avg_play_time_sec}s`
-                          : "—"}
+                        ? formatWithUnit(plat.avg_full_play_rate, "%")
+                        : formatWithUnit(plat.avg_play_time_sec, "秒")}
                     </div>
                   </div>
                   <div className="bg-black/60 px-3 py-2.5">
                     <div className="font-terminal text-[10px] text-muted-foreground">近{days}天净增粉</div>
                     <div className="mt-1 font-terminal text-sm font-semibold tabular-nums text-foreground">
-                      {plat.daily_rows > 0
-                        ? plat.net_followers >= 0
-                          ? `+${plat.net_followers}`
-                          : plat.net_followers
-                        : "—"}
+                      {plat.daily_rows > 0 ? formatIncrease(plat.net_followers) : "—"}
                     </div>
                   </div>
                 </div>
@@ -646,7 +623,7 @@ export default function OfficialDataOverviewPage() {
                   <span>粉丝 {acc.followers_total !== null ? formatCompact(acc.followers_total) : "—"}</span>
                   <span>作品 {acc.works_count}</span>
                   <span>日报 {acc.daily_count}天</span>
-                  <span>播放 {formatCompact(acc.total_views)}</span>
+                  <span>播放 {acc.works_count > 0 && acc.views_covered !== 0 ? formatCompact(acc.total_views) : "—"}</span>
                 </div>
                 <div className="flex items-center justify-between font-terminal text-[10px] text-muted-foreground/80">
                   <span className="truncate">ID: {acc.public_account_id}</span>

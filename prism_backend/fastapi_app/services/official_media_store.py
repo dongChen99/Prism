@@ -664,9 +664,24 @@ class OfficialMediaStore:
                 favorites = _opt_int(item.get("favorites"))
 
                 existed = conn.execute(
-                    "SELECT 1 FROM official_media_works WHERE platform=? AND public_account_id=? AND work_id=?",
+                    "SELECT views, extra_metrics FROM official_media_works WHERE platform=? AND public_account_id=? AND work_id=?",
                     (platform, public_account_id, work_id),
                 ).fetchone()
+                unverified_plays = (
+                    platform == "douyin" and views in (None, 0)
+                    and extra.get("viewsStatus") == "private_zero_unverified"
+                )
+                if unverified_plays:
+                    from myUtils.analytics_db import resolve_private_douyin_views
+
+                    views, extra = resolve_private_douyin_views(existed["views"] if existed else None, extra)
+                elif platform == "douyin" and views is None and existed:
+                    # A partial refresh without plays should not erase the previous explanation.
+                    previous = _parse_json(existed["extra_metrics"])
+                    if previous.get("viewsStatus") in ("private_zero_unverified", "historical_positive"):
+                        fields = ("viewsStatus", "viewsSource", "reportedViews", "reportedListViews")
+                        extra = {**extra, **{key: previous[key] for key in fields if key in previous}}
+                        views = existed["views"]
 
                 conn.execute(
                     """
@@ -688,7 +703,7 @@ class OfficialMediaStore:
                         published_at = COALESCE(excluded.published_at, official_media_works.published_at),
                         publish_status = COALESCE(excluded.publish_status, official_media_works.publish_status),
                         visibility = COALESCE(excluded.visibility, official_media_works.visibility),
-                        views = COALESCE(excluded.views, official_media_works.views),
+                        views = CASE WHEN ? THEN excluded.views ELSE COALESCE(excluded.views, official_media_works.views) END,
                         likes = COALESCE(excluded.likes, official_media_works.likes),
                         comments = COALESCE(excluded.comments, official_media_works.comments),
                         shares = COALESCE(excluded.shares, official_media_works.shares),
@@ -737,6 +752,7 @@ class OfficialMediaStore:
                         json.dumps(extra, ensure_ascii=False),
                         run_id,
                         finished_at,
+                        unverified_plays,
                     ),
                 )
                 if existed:
@@ -953,12 +969,16 @@ class OfficialMediaStore:
                 acc for acc in cookie_manager.list_flat_accounts()
                 if str(acc.get("platform") or "").lower() in aliases
             ]
-            target_id = public_account_id.lower()
+            target_id = public_account_id if platform == "douyin" else public_account_id.lower()
             target_name = account_name.lower()
             for acc in candidates:
                 for field in ("user_id", "account_id", "id", "sec_uid"):
-                    if str(acc.get(field) or "").strip().lower() == target_id:
+                    candidate = str(acc.get(field) or "").strip()
+                    if (candidate if platform == "douyin" else candidate.lower()) == target_id:
                         return str(acc.get("account_id") or acc.get("id") or public_account_id)
+            if platform == "douyin":
+                # Never update another creator's history on a nickname-only match.
+                return public_account_id
             for acc in candidates:
                 for field in ("name", "original_name"):
                     if str(acc.get(field) or "").strip().lower() == target_name:
@@ -994,6 +1014,7 @@ class OfficialMediaStore:
                     platform=analytics_platform,
                     video_id=item["work_id"],
                     data={
+                        "source": "creator_center",
                         "account_id": account_id,
                         "video_url": item["work_url"],
                         "title": item["title"],
@@ -1107,14 +1128,14 @@ class OfficialMediaStore:
                 SELECT
                     COUNT(*) AS daily_rows,
                     COUNT(DISTINCT stat_date) AS daily_days,
-                    COALESCE(SUM(COALESCE(views, 0)), 0) AS daily_views,
-                    COALESCE(SUM(COALESCE(likes, 0)), 0) AS daily_likes,
-                    COALESCE(SUM(COALESCE(comments, 0)), 0) AS daily_comments,
-                    COALESCE(SUM(COALESCE(shares, 0)), 0) AS daily_shares,
-                    COALESCE(SUM(COALESCE(favorites, 0)), 0) AS daily_favorites,
-                    COALESCE(SUM(COALESCE(net_followers, 0)), 0) AS net_followers,
-                    COALESCE(SUM(COALESCE(new_followers, 0)), 0) AS new_followers,
-                    COALESCE(SUM(COALESCE(profile_visits, 0)), 0) AS profile_visits,
+                    SUM(views) AS daily_views,
+                    SUM(likes) AS daily_likes,
+                    SUM(comments) AS daily_comments,
+                    SUM(shares) AS daily_shares,
+                    SUM(favorites) AS daily_favorites,
+                    SUM(net_followers) AS net_followers,
+                    SUM(new_followers) AS new_followers,
+                    SUM(profile_visits) AS profile_visits,
                     MAX(stat_date) AS latest_stat_date
                 FROM official_media_daily
                 {daily_where}
@@ -1156,8 +1177,8 @@ class OfficialMediaStore:
                     """
                     SELECT d.platform,
                            COUNT(*) AS daily_rows,
-                           COALESCE(SUM(COALESCE(d.views, 0)), 0) AS daily_views,
-                           COALESCE(SUM(COALESCE(d.net_followers, 0)), 0) AS net_followers,
+                           SUM(d.views) AS daily_views,
+                           SUM(d.net_followers) AS net_followers,
                            MAX(d.stat_date) AS latest_stat_date
                     FROM official_media_daily d
                     JOIN (
@@ -1249,8 +1270,8 @@ class OfficialMediaStore:
                     "total_danmaku": int(pw.get("total_danmaku") or 0),
                     "total_work_follows": int(pw.get("total_work_follows") or 0),
                     "daily_rows": int(pd.get("daily_rows") or 0),
-                    "daily_views": int(pd.get("daily_views") or 0),
-                    "net_followers": int(pd.get("net_followers") or 0),
+                    "daily_views": pd.get("daily_views"),
+                    "net_followers": pd.get("net_followers"),
                     "latest_stat_date": pd.get("latest_stat_date"),
                     "analytics_videos_count": va["count"],
                     "analytics_plays_covered": va["plays_covered"],
@@ -1285,14 +1306,14 @@ class OfficialMediaStore:
                 "last_updated": works_row["last_updated"],
                 "daily_rows": int(daily_row["daily_rows"] or 0),
                 "daily_days": int(daily_row["daily_days"] or 0),
-                "daily_views": int(daily_row["daily_views"] or 0),
-                "daily_likes": int(daily_row["daily_likes"] or 0),
-                "daily_comments": int(daily_row["daily_comments"] or 0),
-                "daily_shares": int(daily_row["daily_shares"] or 0),
-                "daily_favorites": int(daily_row["daily_favorites"] or 0),
-                "net_followers": int(daily_row["net_followers"] or 0),
-                "new_followers": int(daily_row["new_followers"] or 0),
-                "profile_visits": int(daily_row["profile_visits"] or 0),
+                "daily_views": daily_row["daily_views"],
+                "daily_likes": daily_row["daily_likes"],
+                "daily_comments": daily_row["daily_comments"],
+                "daily_shares": daily_row["daily_shares"],
+                "daily_favorites": daily_row["daily_favorites"],
+                "net_followers": daily_row["net_followers"],
+                "new_followers": daily_row["new_followers"],
+                "profile_visits": daily_row["profile_visits"],
                 "latest_stat_date": daily_row["latest_stat_date"],
             },
             "tikhub_hub": {
@@ -1314,6 +1335,21 @@ class OfficialMediaStore:
                 (platform, str(public_account_id)),
             ).fetchone()
         return int(row[0]) if row else 0
+
+    def has_collected_works(self, *, platform: str, public_account_id: str, collector_version: str) -> bool:
+        """Check just this account before limiting an updated collector to recent works."""
+        with closing(self._connect()) as conn:
+            self.ensure_schema(conn)
+            return conn.execute(
+                """
+                SELECT 1 FROM official_media_accounts a
+                JOIN official_media_works w
+                  ON w.platform = a.platform AND w.public_account_id = a.public_account_id
+                WHERE a.platform = ? AND a.public_account_id = ? AND a.collector_version = ?
+                LIMIT 1
+                """,
+                (platform, public_account_id, collector_version),
+            ).fetchone() is not None
 
     def list_accounts(self, platform: Optional[str] = None) -> List[Dict[str, Any]]:
         if platform and platform not in SUPPORTED_PLATFORMS:
@@ -1338,7 +1374,9 @@ class OfficialMediaStore:
                       WHERE w.platform = a.platform AND w.public_account_id = a.public_account_id) AS works_count,
                     (SELECT COUNT(*) FROM official_media_daily d
                       WHERE d.platform = a.platform AND d.public_account_id = a.public_account_id) AS daily_count,
-                    (SELECT COALESCE(SUM(COALESCE(w.views, 0)), 0) FROM official_media_works w
+                    (SELECT COUNT(w.views) FROM official_media_works w
+                      WHERE w.platform = a.platform AND w.public_account_id = a.public_account_id) AS views_covered,
+                    (SELECT COALESCE(SUM(w.views), 0) FROM official_media_works w
                       WHERE w.platform = a.platform AND w.public_account_id = a.public_account_id) AS total_views,
                     (SELECT COALESCE(SUM(COALESCE(w.likes, 0) + COALESCE(w.comments, 0) + COALESCE(w.shares, 0) + COALESCE(w.favorites, 0)), 0)
                       FROM official_media_works w
@@ -1429,25 +1467,25 @@ class OfficialMediaStore:
                 args.append(public_account_id)
 
             where = "WHERE " + " AND ".join(conds)
+            # SUM returns NULL when no account supplied a metric. A reported zero stays zero.
             rows = conn.execute(
                 f"""
                 SELECT
                     stat_date,
-                    SUM(COALESCE(views, 0)) AS views,
-                    SUM(COALESCE(likes, 0)) AS likes,
-                    SUM(COALESCE(comments, 0)) AS comments,
-                    SUM(COALESCE(shares, 0)) AS shares,
-                    SUM(COALESCE(favorites, 0)) AS favorites,
-                    SUM(COALESCE(followers_total, 0)) AS followers_total,
-                    SUM(CASE WHEN followers_total IS NOT NULL THEN 1 ELSE 0 END) AS followers_covered,
-                    SUM(COALESCE(net_followers, 0)) AS net_followers,
-                    SUM(COALESCE(new_followers, 0)) AS new_followers,
-                    SUM(COALESCE(unfollows, 0)) AS unfollows,
-                    SUM(COALESCE(profile_visits, 0)) AS profile_visits,
-                    SUM(COALESCE(published_count, 0)) AS published_count,
-                    SUM(COALESCE(recommendations, 0)) AS recommendations,
-                    SUM(COALESCE(coin_count, 0)) AS coin_count,
-                    SUM(COALESCE(danmaku_count, 0)) AS danmaku_count,
+                    SUM(views) AS views,
+                    SUM(likes) AS likes,
+                    SUM(comments) AS comments,
+                    SUM(shares) AS shares,
+                    SUM(favorites) AS favorites,
+                    SUM(followers_total) AS followers_total,
+                    SUM(net_followers) AS net_followers,
+                    SUM(new_followers) AS new_followers,
+                    SUM(unfollows) AS unfollows,
+                    SUM(profile_visits) AS profile_visits,
+                    SUM(published_count) AS published_count,
+                    SUM(recommendations) AS recommendations,
+                    SUM(coin_count) AS coin_count,
+                    SUM(danmaku_count) AS danmaku_count,
                     COUNT(DISTINCT platform || ':' || public_account_id) AS accounts_reporting
                 FROM official_media_daily
                 {where}
@@ -1460,20 +1498,20 @@ class OfficialMediaStore:
         return [
             {
                 "statDate": r["stat_date"],
-                "views": int(r["views"] or 0),
-                "likes": int(r["likes"] or 0),
-                "comments": int(r["comments"] or 0),
-                "shares": int(r["shares"] or 0),
-                "favorites": int(r["favorites"] or 0),
-                "followersTotal": int(r["followers_total"]) if r["followers_covered"] else None,
-                "netFollowers": int(r["net_followers"] or 0),
-                "newFollowers": int(r["new_followers"] or 0),
-                "unfollows": int(r["unfollows"] or 0),
-                "profileVisits": int(r["profile_visits"] or 0),
-                "publishedCount": int(r["published_count"] or 0),
-                "recommendations": int(r["recommendations"] or 0),
-                "coinCount": int(r["coin_count"] or 0),
-                "danmakuCount": int(r["danmaku_count"] or 0),
+                "views": r["views"],
+                "likes": r["likes"],
+                "comments": r["comments"],
+                "shares": r["shares"],
+                "favorites": r["favorites"],
+                "followersTotal": r["followers_total"],
+                "netFollowers": r["net_followers"],
+                "newFollowers": r["new_followers"],
+                "unfollows": r["unfollows"],
+                "profileVisits": r["profile_visits"],
+                "publishedCount": r["published_count"],
+                "recommendations": r["recommendations"],
+                "coinCount": r["coin_count"],
+                "danmakuCount": r["danmaku_count"],
                 "accountsReporting": int(r["accounts_reporting"] or 0),
             }
             for r in rows
@@ -1607,6 +1645,7 @@ class OfficialMediaStore:
                 """
                 SELECT
                     COUNT(*) AS sample_size,
+                    COUNT(views) AS views_sample_size,
                     AVG(views) AS avg_views,
                     AVG(full_play_rate) AS avg_full_play_rate,
                     AVG(bounce_rate_5s) AS avg_bounce_rate_5s,
@@ -1663,6 +1702,7 @@ class OfficialMediaStore:
             "updatedAt": r["updated_at"],
             "benchmarks": {
                 "sampleSize": int(bench["sample_size"] or 0),
+                "viewsSampleSize": int(bench["views_sample_size"]),
                 "avgViews": round(float(bench["avg_views"]), 1) if bench["avg_views"] is not None else None,
                 "avgFullPlayRate": round(float(bench["avg_full_play_rate"]), 2) if bench["avg_full_play_rate"] is not None else None,
                 "avgBounceRate5s": round(float(bench["avg_bounce_rate_5s"]), 2) if bench["avg_bounce_rate_5s"] is not None else None,

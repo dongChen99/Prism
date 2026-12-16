@@ -37,7 +37,10 @@ import {
   CreatorWorkItem,
   formatCompact,
   formatExact,
+  formatIncrease,
+  formatWithUnit,
 } from "../types"
+import { noteMetrics, WorkViews } from "./creator-work-metrics"
 
 const SORT_OPTIONS = [
   { value: "published_at", label: "最新发布" },
@@ -189,7 +192,7 @@ export function CreatorWorksPanel({
             创作者中心作品深度明细
           </h2>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            包含视频号真实播放/完播率/均播时长/作品涨粉、B站硬币/弹幕、抖音/小红书可见性与创作者指标
+            平台未返回的指标用「—」表示。点击作品可查看详细数据。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -271,7 +274,7 @@ export function CreatorWorksPanel({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="border-border bg-black text-foreground">
-              {SORT_OPTIONS.map((opt) => (
+              {SORT_OPTIONS.filter((opt) => opt.value !== "coin_count" || platform === "bilibili").map((opt) => (
                 <SelectItem key={opt.value} value={opt.value} className="text-xs">
                   {opt.label}
                 </SelectItem>
@@ -343,14 +346,19 @@ export function CreatorWorksPanel({
             ) : (
               pagedWorks.map((work) => {
                 const cleanTitle = (work.title || "").replace(/\s+/g, " ").trim() || work.workId
-                const deepBadges: string[] = []
-                if (work.bounceRate5s !== null && work.bounceRate5s !== undefined) deepBadges.push(`5s跳出 ${work.bounceRate5s}%`)
-                if (work.fullPlayRate !== null) deepBadges.push(`完播 ${work.fullPlayRate}%`)
-                if (work.coverCtr !== null && work.coverCtr !== undefined) deepBadges.push(`CTR ${work.coverCtr}%`)
-                if (work.avgPlayTimeSec !== null) deepBadges.push(`均播 ${work.avgPlayTimeSec}s`)
-                if (work.followCount !== null) deepBadges.push(`涨粉 +${work.followCount}`)
-                if (work.coinCount !== null) deepBadges.push(`硬币 ${formatCompact(work.coinCount)}`)
-                if (work.danmakuCount !== null) deepBadges.push(`弹幕 ${formatCompact(work.danmakuCount)}`)
+                const isNote = work.platform === "xiaohongshu"
+                const deepBadges: string[] = isNote
+                  ? noteMetrics(work, true).map(({ label, value }) => `${label} ${value}`)
+                  : []
+                if (work.bounceRate5s != null) deepBadges.push(`5s跳出 ${work.bounceRate5s}%`)
+                if (work.fullPlayRate != null) deepBadges.push(`完播 ${work.fullPlayRate}%`)
+                if (!isNote) {
+                  if (work.coverCtr != null) deepBadges.push(`CTR ${work.coverCtr}%`)
+                  if (work.avgPlayTimeSec != null) deepBadges.push(`均播 ${work.avgPlayTimeSec}s`)
+                  if (work.followCount != null) deepBadges.push(`涨粉 ${formatIncrease(work.followCount)}`)
+                }
+                if (work.platform === "bilibili" && work.coinCount != null) deepBadges.push(`硬币 ${formatCompact(work.coinCount)}`)
+                if (work.danmakuCount != null) deepBadges.push(`弹幕 ${formatCompact(work.danmakuCount)}`)
                 if (work.visibility && work.visibility !== "公开") deepBadges.push(work.visibility)
 
                 return (
@@ -404,7 +412,7 @@ export function CreatorWorksPanel({
                       </p>
                     </TableCell>
                     <TableCell className="text-right font-terminal text-xs font-medium tabular-nums text-foreground">
-                      {formatCompact(work.views)}
+                      <WorkViews work={work} compact />
                     </TableCell>
                     <TableCell className="text-right font-terminal text-xs tabular-nums text-foreground/90">
                       {formatCompact(work.likes)}
@@ -549,42 +557,27 @@ export function CreatorWorksPanel({
 
               <div className="grid grid-cols-3 gap-px border border-border bg-border">
                 {[
-                  { label: "播放 / 阅读", value: formatExact(selected.views) },
+                  { label: "播放 / 阅读", value: <WorkViews work={selected} /> },
                   { label: "点赞", value: formatExact(selected.likes) },
                   { label: "评论", value: formatExact(selected.comments) },
                   { label: "收藏", value: formatExact(selected.favorites) },
                   { label: "分享 / 转发", value: formatExact(selected.shares) },
                   { label: "总互动", value: formatExact(selected.interactions) },
-                  {
-                    label: "5秒跳出率",
-                    value: selected.bounceRate5s !== null && selected.bounceRate5s !== undefined ? `${selected.bounceRate5s}%` : "—",
-                  },
-                  {
-                    label: "5秒完播率",
-                    value: selected.completionRate5s !== null && selected.completionRate5s !== undefined ? `${selected.completionRate5s}%` : "—",
-                  },
-                  {
-                    label: "封面点击率 CTR",
-                    value: selected.coverCtr !== null && selected.coverCtr !== undefined ? `${selected.coverCtr}%` : "—",
-                  },
-                  {
-                    label: "完播率",
-                    value: selected.fullPlayRate !== null ? `${selected.fullPlayRate}%` : "—",
-                  },
-                  {
-                    label: "平均播放时长",
-                    value: selected.avgPlayTimeSec !== null ? `${selected.avgPlayTimeSec}s` : "—",
-                  },
-                  {
-                    label: "作品涨粉",
-                    value: selected.followCount !== null ? `+${formatExact(selected.followCount)}` : "—",
-                  },
-                  { label: "B站硬币", value: formatExact(selected.coinCount) },
-                  { label: "B站弹幕", value: formatExact(selected.danmakuCount) },
-                  {
-                    label: "视频时长",
-                    value: selected.duration !== null ? `${selected.duration}s` : "—",
-                  },
+                  ...(selected.platform === "xiaohongshu" ? noteMetrics(selected) : [
+                    { label: "5秒跳出率", value: formatWithUnit(selected.bounceRate5s, "%") },
+                    { label: "5秒完播率", value: formatWithUnit(selected.completionRate5s, "%") },
+                    { label: "封面点击率 CTR", value: formatWithUnit(selected.coverCtr, "%") },
+                    { label: "完播率", value: formatWithUnit(selected.fullPlayRate, "%") },
+                    { label: "平均播放时长", value: formatWithUnit(selected.avgPlayTimeSec, "秒") },
+                    { label: "作品涨粉", value: formatIncrease(selected.followCount) },
+                  ]),
+                  ...(selected.platform === "bilibili"
+                    ? [{ label: "B站硬币", value: formatExact(selected.coinCount) }]
+                    : []),
+                  ...(selected.platform === "bilibili" || selected.danmakuCount != null
+                    ? [{ label: "弹幕", value: formatExact(selected.danmakuCount) }]
+                    : []),
+                  { label: "视频时长", value: formatWithUnit(selected.duration, "秒") },
                 ].map((cell) => (
                   <div key={cell.label} className="bg-card px-3 py-2.5">
                     <div className="font-terminal text-[10px] uppercase tracking-wider text-muted-foreground">

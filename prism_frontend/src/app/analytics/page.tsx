@@ -60,6 +60,7 @@ import {
   formatCompactNumber,
   formatExactNumber,
   getPlatformMeta,
+  hasNumericMetric,
   isImageTextAnalyticsItem,
 } from "./lib/analytics-metrics"
 import {
@@ -337,7 +338,8 @@ export default function AnalyticsPage() {
   const summary: AnalyticsSummary = useMemo(() => {
     if (contentTypeFilter === "all") return rawSummary
     const totalVideos = videos.length
-    const totalPlays = videos.reduce((acc, v) => acc + (typeof v.playCount === "number" ? v.playCount : 0), 0)
+    const plays = videos.map((v) => v.playCount).filter(hasNumericMetric)
+    const totalPlays = plays.reduce((acc, value) => acc + value, 0)
     const totalLikes = videos.reduce((acc, v) => acc + (typeof v.likeCount === "number" ? v.likeCount : 0), 0)
     const totalComments = videos.reduce((acc, v) => acc + (typeof v.commentCount === "number" ? v.commentCount : 0), 0)
     const totalCollects = videos.reduce((acc, v) => acc + (typeof v.collectCount === "number" ? v.collectCount : 0), 0)
@@ -347,7 +349,8 @@ export default function AnalyticsPage() {
       totalLikes,
       totalComments,
       totalCollects,
-      avgPlayCount: totalVideos > 0 ? totalPlays / totalVideos : 0,
+      playsCovered: plays.length,
+      avgPlayCount: plays.length ? totalPlays / plays.length : null,
     }
   }, [contentTypeFilter, rawSummary, videos])
 
@@ -378,21 +381,23 @@ export default function AnalyticsPage() {
   // Chart summary stats for active metric
   const chartStats = useMemo(() => {
     const key = METRIC_CONFIG[chartMetric].dataKey
-    if (chartBuckets.length === 0) return { peak: 0, avg: 0, peakLabel: "—" }
-    let peak = -1
+    let peak: number | null = null
     let peakLabel = "—"
     let sum = 0
+    let covered = 0
     for (const bucket of chartBuckets) {
       const val = bucket[key]
+      if (!hasNumericMetric(val)) continue
+      covered += 1
       sum += val
-      if (val > peak) {
+      if (peak === null || val > peak) {
         peak = val
         peakLabel = bucket.fullLabel
       }
     }
     return {
-      peak: Math.max(0, peak),
-      avg: Math.round(sum / chartBuckets.length),
+      peak,
+      avg: covered ? Math.round(sum / covered) : null,
       peakLabel,
     }
   }, [chartBuckets, chartMetric])
@@ -525,7 +530,7 @@ export default function AnalyticsPage() {
   const hasActiveFilter =
     !isAllPlatformsSelected || Boolean(soloAccount) || timePreset !== "all" || contentTypeFilter !== "all"
 
-  const missingPlayCountVideos = Math.max(0, kpis.loadedVideos - kpis.playsCoveredVideos)
+  const missingPlayCountVideos = Math.max(0, kpis.totalVideos - kpis.playsCoveredVideos)
 
   // Quick bar platforms: show platforms that exist in workspace first
   const quickBarPlatforms = useMemo(() => {
@@ -950,12 +955,12 @@ export default function AnalyticsPage() {
             className="grid grid-cols-2 gap-px border border-border bg-border md:grid-cols-3 lg:grid-cols-5"
           >
             <StatsCard
-              title="播放总量"
-              value={kpis.playsCoveredVideos > 0 || kpis.totalPlays > 0 ? formatCompactNumber(kpis.totalPlays) : "未取得"}
-              meta={kpis.avgPlaysCovered !== null ? `场均 ${formatCompactNumber(Math.round(kpis.avgPlaysCovered))}` : undefined}
+              title={missingPlayCountVideos ? "已确认播放量" : "播放总量"}
+              value={kpis.playsCoveredVideos > 0 ? formatCompactNumber(kpis.totalPlays) : "待核实"}
+              meta={kpis.avgPlaysCovered !== null ? `条均 ${formatCompactNumber(Math.round(kpis.avgPlaysCovered))}` : undefined}
               sublabel={
                 missingPlayCountVideos > 0
-                  ? `${kpis.playsCoveredVideos}/${kpis.loadedVideos} 条含播放量`
+                  ? `覆盖 ${kpis.playsCoveredVideos}/${kpis.totalVideos} 条 · ${missingPlayCountVideos} 条待核实`
                   : `覆盖 ${kpis.playsCoveredVideos} 条作品`
               }
               icon={<Play className="h-3.5 w-3.5" />}
@@ -1034,12 +1039,12 @@ export default function AnalyticsPage() {
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                   峰值{" "}
                   <span className="font-terminal tabular-nums text-foreground/90">
-                    {formatExactNumber(chartStats.peak)}
+                    {chartStats.peak === null ? "—" : formatExactNumber(chartStats.peak)}
                     {METRIC_CONFIG[chartMetric].unit}
                   </span>{" "}
                   ({chartStats.peakLabel}) · 桶均值{" "}
                   <span className="font-terminal tabular-nums text-foreground/90">
-                    {formatExactNumber(chartStats.avg)}
+                    {chartStats.avg === null ? "—" : formatExactNumber(chartStats.avg)}
                     {METRIC_CONFIG[chartMetric].unit}
                   </span>
                 </p>
@@ -1123,14 +1128,12 @@ export default function AnalyticsPage() {
               </div>
             </div>
 
-            {chartMetric === "play" && missingPlayCountVideos > 0 && (
+            {missingPlayCountVideos > 0 && (
               <div className="flex items-center gap-2 border-b border-border/70 bg-black/50 px-4 py-2 text-[11px] text-muted-foreground">
                 <Info className="h-3.5 w-3.5 shrink-0 text-foreground/60" />
                 <span>
                   当前筛选中有 <strong className="font-medium text-foreground">{missingPlayCountVideos}</strong>{" "}
-                  条作品未取得播放量（例如视频号公开接口不返回播放数），趋势曲线仅汇总已取得播放量的{" "}
-                  <strong className="font-medium text-foreground">{kpis.playsCoveredVideos}</strong>{" "}
-                  条作品，不以估算值填充。可切换至「点赞 / 收藏 / 发文量」查看全平台覆盖。
+                  条作品的播放量待核实，可能因作品可见范围或平台未提供数据。这些作品不计入播放量、平均播放量和互动率，已取得的点赞等互动仍计入总数。
                 </span>
               </div>
             )}

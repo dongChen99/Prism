@@ -197,7 +197,7 @@ export function buildTimeSeries(
   granularity: TimeGranularity,
   range?: TimeRangeBounds
 ): AggregatedChartBucket[] {
-  type BucketAcc = AggregatedChartBucket & { sortKey: string; year: number }
+  type BucketAcc = AggregatedChartBucket & { sortKey: string; year: number; playCount: number }
   const map = new Map<string, BucketAcc>()
   const years = new Set<number>()
   let minParsed: Date | null = null
@@ -324,7 +324,7 @@ export function buildTimeSeries(
       bucketKey: bucket.bucketKey,
       label,
       fullLabel: bucket.fullLabel,
-      playCount: bucket.playCount,
+      playCount: bucket.playsCoveredCount > 0 ? bucket.playCount : null,
       likeCount: bucket.likeCount,
       commentCount: bucket.commentCount,
       collectCount: bucket.collectCount,
@@ -358,7 +358,7 @@ export function computeKpiMetrics(summary: AnalyticsSummary, videos: VideoAnalyt
   const loadedVideos = videos.length
   const totalShares = videos.reduce((acc, v) => acc + safeNumber(v.shareCount), 0)
 
-  let playsCoveredVideos = 0
+  let loadedPlaysCovered = 0
   let coveredPlaysSum = 0
   let coveredInteractionsSum = 0
   const platforms = new Set<string>()
@@ -369,7 +369,7 @@ export function computeKpiMetrics(summary: AnalyticsSummary, videos: VideoAnalyt
     if (video.platform) platforms.add(video.platform)
     if (video.accountId) accounts.add(String(video.accountId))
     if (hasNumericMetric(video.playCount)) {
-      playsCoveredVideos += 1
+      loadedPlaysCovered += 1
       coveredPlaysSum += video.playCount
       if (video.playCount > 0) {
         coveredInteractionsSum += videoInteractions(video)
@@ -389,12 +389,10 @@ export function computeKpiMetrics(summary: AnalyticsSummary, videos: VideoAnalyt
   const totalCollects = summary.totalCollects
   const totalInteractions = totalLikes + totalComments + totalCollects + totalShares
 
-  const avgPlaysCovered =
-    playsCoveredVideos > 0
-      ? coveredPlaysSum / playsCoveredVideos
-      : summary.avgPlayCount > 0
-        ? summary.avgPlayCount
-        : null
+  // The summary can cover more works than the loaded detail page.
+  const playsCoveredVideos = summary.playsCovered ?? loadedPlaysCovered
+  const playsSum = summary.playsCovered === undefined ? coveredPlaysSum : totalPlays
+  const avgPlaysCovered = playsCoveredVideos > 0 ? playsSum / playsCoveredVideos : null
 
   const avgInteractions = totalVideos > 0 ? totalInteractions / totalVideos : 0
   const engagementRate = coveredPlaysSum > 0 ? (coveredInteractionsSum / coveredPlaysSum) * 100 : null
@@ -543,7 +541,8 @@ export function getTopVideos(
   sortBy: "play" | "like" | "interaction" | "collect",
   limit = 5
 ): VideoAnalytics[] {
-  return [...videos]
+  return videos
+    .filter((video) => sortBy !== "play" || hasNumericMetric(video.playCount))
     .sort((a, b) => {
       if (sortBy === "play") {
         const av = hasNumericMetric(a.playCount) ? a.playCount : -1

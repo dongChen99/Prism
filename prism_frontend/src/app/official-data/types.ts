@@ -22,10 +22,10 @@ export interface PlatformFieldSummary {
   avg_cover_ctr?: number | null
   total_coins: number
   total_danmaku: number
-  total_work_follows: number
+  total_work_follows: number | null
   daily_rows: number
-  daily_views: number
-  net_followers: number
+  daily_views: number | null
+  net_followers: number | null
   latest_stat_date: string | null
   analytics_videos_count: number
   analytics_plays_covered: number
@@ -59,14 +59,14 @@ export interface OfficialOverviewData {
     last_updated: string | null
     daily_rows: number
     daily_days: number
-    daily_views: number
-    daily_likes: number
-    daily_comments: number
-    daily_shares: number
-    daily_favorites: number
-    net_followers: number
-    new_followers: number
-    profile_visits: number
+    daily_views: number | null
+    daily_likes: number | null
+    daily_comments: number | null
+    daily_shares: number | null
+    daily_favorites: number | null
+    net_followers: number | null
+    new_followers: number | null
+    profile_visits: number | null
     latest_stat_date: string | null
   }
   tikhub_hub: {
@@ -92,26 +92,27 @@ export interface CreatorAccountItem {
   collector_version: string | null
   works_count: number
   daily_count: number
-  total_views: number
+  views_covered?: number
+  total_views: number | null
   total_interactions: number
 }
 
 export interface DailyTelemetryPoint {
   statDate: string
-  views: number
-  likes: number
-  comments: number
-  shares: number
-  favorites: number
+  views: number | null
+  likes: number | null
+  comments: number | null
+  shares: number | null
+  favorites: number | null
   followersTotal: number | null
-  netFollowers: number
-  newFollowers: number
-  unfollows: number
-  profileVisits: number
-  publishedCount: number
-  recommendations: number
-  coinCount: number
-  danmakuCount: number
+  netFollowers: number | null
+  newFollowers: number | null
+  unfollows: number | null
+  profileVisits: number | null
+  publishedCount: number | null
+  recommendations: number | null
+  coinCount: number | null
+  danmakuCount: number | null
   accountsReporting: number
 }
 
@@ -154,6 +155,7 @@ export interface CreatorWorkDetail extends CreatorWorkItem {
   followRate: number | null
   benchmarks: {
     sampleSize: number
+    viewsSampleSize?: number
     avgViews: number | null
     avgFullPlayRate: number | null
     avgBounceRate5s: number | null
@@ -231,4 +233,13 @@ export function formatCompact(value: number | null | undefined): string {
 export function formatExact(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—"
   return Math.round(value).toLocaleString()
+}
+
+export function formatWithUnit(value: number | null | undefined, unit: string): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${value}${unit}` : "—"
+}
+
+export function formatIncrease(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—"
+  return `${value > 0 ? "+" : ""}${formatExact(value)}`
 }

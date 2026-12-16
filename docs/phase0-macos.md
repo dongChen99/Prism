@@ -6,10 +6,11 @@
 
 ## 账号采集复测说明
 
-- 抖音的粉丝总量与新增、取关、主页访问可能覆盖不同天数。作品播放量为零且存在互动的记录需要回到后台核对。不能直接用来计算互动率。
-- 小红书会按当前列表显示的总量继续加载笔记，在无法滚动、没有新增或达到 40 次滚动时停止。请核对采集记录中的实际数量与列表总量。日报按北京时间解析时间戳，阅读、曝光、主页访问和播放时长分别处理。曝光和点击率等深度指标只覆盖笔记分析实际返回的作品。
+- 抖音升级后首次采集会复核历史作品，后续仅更新近半年作品。若「仅自己可见」作品在创作者作品列表返回播放量 0，会保留原始返回值用于核对，页面标为「待核实」。保存过正值的显示历史读数。公开作品真实返回的 0 正常保留。播放均值与互动率均排除待核实的样本。
+- 抖音长周期粉丝趋势和近 30 天播放、互动分开读取。小红书当前总粉丝取自创作者首页，经账号身份核对后写入。没有历史累计值时只保留每日涨跌，不从当前值倒推。账号日报的区间合计与作品累计值不能相互替代。
+- 小红书按管理页笔记列表加载基础数据。笔记分析页使用近 180 天的发布时间范围，按笔记 ID 补充曝光量、封面点击率、平均观看时长及作品涨粉。可用范围取决于实际页面。请核对采集记录中的笔记总数和深度指标覆盖数，页面结构、权限或翻页条件变化都可能使结果不完整。
 - 账号页手动检测 B 站会核对平台登录状态与绑定身份，自动轮询仍不包含 B 站。已发布视频列表为空时，单稿数据能力仍需有投稿的账号复测。
-- 作品分析中缺失数据仍可能显示为零。总粉丝数或净增为零的有效值现已在官方数据表中保留。验证时应同时核对有效指标、时间窗口、作品数、所属账号和重复采集后的行数。
+- 作品分析按平台、账号和作品 ID 区分同名作品。日报中没有上报的指标保留空值。验证时应同时核对有效指标、时间窗口、作品数、所属账号和重复采集后的行数。
 - 公众号和视频号各自需要授权。本轮没有验证公开发布、创建草稿或预览推送。
 
 ## 在已安装的机器上使用
@@ -98,7 +99,8 @@ prism_backend/.venv/bin/python -I -B prism_backend/scripts/dev/diagnose_douyin_n
   .venv/bin/python -B -m pytest -q tests/test_{note_presets_and_draft_preview,douyin_note_empty_params,douyin_content_validation,douyin_schedule_timezone,xiaohongshu_preview_guards,channels_creator_center,creator_center_errors,official_media_store,analytics_owner_transactions,wechat_mp_and_weibo_fixes,tencent_account_selection}.py \
     tests/test_{creator_publish_module,p0_publish_guards,publish_draft_guards,publish_path_guards,publish_reliability,publish_task_arguments,publish_unified_interface,publish_verification,publish_verification_transient,publishing_guard,login_result_delivery}.py \
     tests/test_runtime_lock{,_http,_real_redis}.py tests/test_douyin_login_identity.py \
-    tests/test_publish_runtime_guard.py tests/test_phase0_boundary.py tests/test_creator_metrics_xhs.py tests/test_bili_account_status.py
+    tests/test_publish_runtime_guard.py tests/test_phase0_boundary.py tests/test_creator_metrics_xhs.py tests/test_bili_account_status.py \
+    tests/test_creator_readback.py tests/test_douyin_view_storage.py
 )
 ```
 

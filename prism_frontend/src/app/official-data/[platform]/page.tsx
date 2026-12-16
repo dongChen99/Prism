@@ -40,6 +40,8 @@ import {
   DailyTelemetryPoint,
   OfficialOverviewData,
   formatCompact,
+  formatIncrease,
+  formatWithUnit,
 } from "../types"
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -372,7 +374,11 @@ export default function OfficialDataPlatformPage() {
         </div>
       )}
 
-      {/* Platform-Tailored Deep KPI Strip */}
+      {selectedAccountId && (
+        <p className="text-[11px] text-muted-foreground">
+          下方汇总指标包含本平台全部账号。日报趋势和作品明细已按所选账号筛选。
+        </p>
+      )}
       <section className="grid grid-cols-2 gap-px border border-border bg-border md:grid-cols-3 lg:grid-cols-5">
         <div className="bg-card px-4 py-3.5">
           <div className="flex items-center justify-between">
@@ -385,10 +391,10 @@ export default function OfficialDataPlatformPage() {
             {cc && cc.views_covered > 0 ? formatCompact(cc.total_views) : "—"}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            近{days}天日报 {cc ? formatCompact(cc.daily_views) : "—"}
+            近{days}天日报 {cc && cc.daily_rows > 0 ? formatCompact(cc.daily_views) : "—"}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            {cc ? `${cc.views_covered}/${cc.works_count} 条含真实播放` : "—"}
+            {cc ? `${cc.views_covered}/${cc.works_count} 条有播放或阅读数据` : "—"}
           </p>
         </div>
 
@@ -400,22 +406,12 @@ export default function OfficialDataPlatformPage() {
             <Gauge className="h-3.5 w-3.5 text-foreground/60" />
           </div>
           <div className="mt-2 font-terminal text-xl font-semibold tabular-nums text-foreground xl:text-2xl">
-            {platform === "xiaohongshu"
-              ? cc?.avg_cover_ctr !== null && cc?.avg_cover_ctr !== undefined
-                ? `${cc.avg_cover_ctr}%`
-                : "—"
-              : cc?.avg_bounce_rate_5s !== null && cc?.avg_bounce_rate_5s !== undefined
-                ? `${cc.avg_bounce_rate_5s}%`
-                : "—"}
+            {formatWithUnit(platform === "xiaohongshu" ? cc?.avg_cover_ctr : cc?.avg_bounce_rate_5s, "%")}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
             {platform === "xiaohongshu"
-              ? `覆盖 ${cc?.ctr_covered ?? 0} 篇笔记`
-              : `5秒完播 ${
-                  cc?.avg_bounce_rate_5s !== null && cc?.avg_bounce_rate_5s !== undefined
-                    ? `${(100 - cc.avg_bounce_rate_5s).toFixed(1)}%`
-                    : "待采"
-                }`}
+              ? `覆盖 ${cc?.ctr_covered ?? "—"} 篇笔记`
+              : `5秒完播 ${cc?.avg_bounce_rate_5s != null ? `${(100 - cc.avg_bounce_rate_5s).toFixed(1)}%` : "—"}`}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">来自创作者中心作品诊断</p>
         </div>
@@ -423,23 +419,24 @@ export default function OfficialDataPlatformPage() {
         <div className="bg-card px-4 py-3.5">
           <div className="flex items-center justify-between">
             <span className="font-terminal text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
-              平均完播 · 均播时长
+              {platform === "xiaohongshu" ? "平均观看时长" : "平均完播 · 均播时长"}
             </span>
             <Gauge className="h-3.5 w-3.5 text-foreground/60" />
           </div>
           <div className="mt-2 font-terminal text-xl font-semibold tabular-nums text-foreground xl:text-2xl">
-            {cc?.avg_full_play_rate !== null && cc?.avg_full_play_rate !== undefined
-              ? `${cc.avg_full_play_rate}%`
-              : "—"}
+            {platform === "xiaohongshu"
+              ? formatWithUnit(cc?.avg_play_time_sec, "秒")
+              : formatWithUnit(cc?.avg_full_play_rate, "%")}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            均播{" "}
-            {cc?.avg_play_time_sec !== null && cc?.avg_play_time_sec !== undefined
-              ? `${cc.avg_play_time_sec}s`
-              : "待采"}
+            {platform === "xiaohongshu"
+              ? `覆盖 ${cc?.avg_time_covered ?? "—"} 篇笔记`
+              : `均播 ${formatWithUnit(cc?.avg_play_time_sec, "秒")}`}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            完播覆盖 {cc?.full_play_covered ?? 0} 条 · 时长覆盖 {cc?.avg_time_covered ?? 0} 条
+            {platform === "xiaohongshu"
+              ? "仅统计有观看时长数据的笔记"
+              : `完播覆盖 ${cc?.full_play_covered ?? "—"} 条 · 时长覆盖 ${cc?.avg_time_covered ?? "—"} 条`}
           </p>
         </div>
 
@@ -452,8 +449,8 @@ export default function OfficialDataPlatformPage() {
           </div>
           <div className="mt-2 font-terminal text-xl font-semibold tabular-nums text-foreground xl:text-2xl">
             {platform === "bilibili"
-              ? platSummary && platSummary.works_count > 0
-                ? formatCompact(platSummary.total_coins)
+              ? cc && cc.coin_covered > 0
+                ? formatCompact(platSummary?.total_coins)
                 : "—"
               : cc && cc.works_count > 0
                 ? formatCompact(cc.total_likes + cc.total_comments + cc.total_shares + cc.total_favorites)
@@ -461,12 +458,12 @@ export default function OfficialDataPlatformPage() {
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
             {platform === "bilibili"
-              ? `弹幕 ${formatCompact(platSummary?.total_danmaku ?? 0)} · 收藏 ${formatCompact(cc?.total_favorites ?? 0)}`
-              : `作品涨粉 +${formatCompact(platSummary?.total_work_follows ?? 0)}`}
+              ? `弹幕 ${formatCompact(platSummary?.total_danmaku)} · 收藏 ${formatCompact(cc?.total_favorites)}`
+              : `作品涨粉 ${cc && cc.follow_covered > 0 ? formatIncrease(platSummary?.total_work_follows) : "—"}`}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            赞 {formatCompact(cc?.total_likes ?? 0)} · 评 {formatCompact(cc?.total_comments ?? 0)} · 藏{" "}
-            {formatCompact(cc?.total_favorites ?? 0)}
+            赞 {formatCompact(cc?.total_likes)} · 评 {formatCompact(cc?.total_comments)} · 藏{" "}
+            {formatCompact(cc?.total_favorites)}
           </p>
         </div>
 
@@ -481,16 +478,17 @@ export default function OfficialDataPlatformPage() {
             {cc ? cc.works_count.toLocaleString() : "—"}
           </div>
           <p className="mt-1 font-terminal text-[11px] tabular-nums text-foreground/80">
-            近{days}天净增粉 {cc ? (cc.net_followers >= 0 ? `+${cc.net_followers}` : cc.net_followers) : "—"}
+            近{days}天净增粉 {cc && cc.daily_rows > 0 ? formatIncrease(cc.net_followers) : "—"}
           </p>
           <p className="mt-0.5 text-[10px] text-muted-foreground">
-            总粉丝 {cc && cc.followers_known_accounts > 0 ? formatCompact(cc.followers_total) : "待日报同步"}
+            总粉丝 {cc && cc.followers_known_accounts > 0 ? formatCompact(cc.followers_total) : "—"}
           </p>
         </div>
       </section>
 
       {/* Platform 30d Daily Trend */}
       <CreatorDailyChart
+        platform={platform}
         data={daily}
         loading={loading}
         days={days}
