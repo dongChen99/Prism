@@ -1,8 +1,8 @@
 <div align="center">
 
-# Prism
+# 东东全球自媒体矩阵管理平台
 
-**[本分支的 macOS 本机部署与第零阶段验证报告](docs/phase0-macos.md)** · [Upstream](https://github.com/Laihiujin/Prism)
+**[本分支的 macOS 本机部署与第零阶段验证报告](docs/phase0-macos.md)** · [Upstream project Prism](https://github.com/Laihiujin/Prism)
 
 **Multi-account, multi-platform short-video distribution & automation runtime**  
 **Built-in Agentic Runtime (HermesAgent + Computer Use) · Async Celery Queue · Distributed Account Locks**
@@ -20,13 +20,13 @@
 
 ---
 
-![Prism Demo](docs/demos/prism_demo.gif)
+![Upstream Prism Demo](docs/demos/prism_demo.gif)
 
 ---
 
 ## Overview
 
-Prism automates login, publishing, scheduling, draft verification, and analytics readback across multiple creator accounts and platforms.
+This application automates login, publishing, scheduling, draft verification, and analytics readback across multiple creator accounts and platforms.
 
 Core capabilities:
 
@@ -46,7 +46,7 @@ Core capabilities:
 ### Docker Compose
 
 ```bash
-git clone https://github.com/Laihiujin/Prism.git
+git clone https://github.com/dongChen99/Prism.git
 cd Prism
 cp deploy/docker/.env.example .env
 docker compose up -d --build

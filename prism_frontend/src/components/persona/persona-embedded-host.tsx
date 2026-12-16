@@ -162,7 +162,7 @@ export function PersonaEmbeddedHost({ active }: { active: boolean }) {
         <summary className="cursor-pointer font-medium">Persona 怎么用：每个账号保留一套独立浏览器环境</summary>
         <ol className="mt-3 list-decimal space-y-2 pl-5 text-muted-foreground">
           <li>先到代理管理添加线路、检测出口，并把账号绑定到固定代理；直连账号可跳过。</li>
-          <li>到系统设置将浏览器后端选为 Persona，再到账号管理打开该账号的浏览器。Prism 自动关联环境。</li>
+          <li>在系统设置中选择 Persona，再到账号管理打开对应账号的浏览器，系统会自动关联环境。</li>
           <li>在该环境完成平台登录，后续继续使用同一账号、环境和代理。关闭窗口会保留登录状态。</li>
           <li>下方 Dashboard 用于查看环境和服务状态。已绑定 Persona 的账号需要 Persona 服务在线。</li>
         </ol>

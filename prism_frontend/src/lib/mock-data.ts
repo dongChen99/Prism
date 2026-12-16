@@ -40,6 +40,7 @@ export interface Account {
   avatar?: string
   status: "正常" | "异常" | "待激活"
   boundAt: string
+  login_status?: string | null
   filePath?: string
   original_name?: string
   note?: string

@@ -144,7 +144,7 @@ export function AccountBrowserBackendCard() {
         <div className="min-w-0">
           <div className="text-sm text-muted-foreground">按账号切换浏览器后端</div>
           <div className="mt-1 text-xs text-muted-foreground">
-            Patchright 由 Prism 本机启动，发布视频不受大小限制；Persona 经 CDP 附着固定身份环境，
+            Patchright 在本机启动，发布视频不受大小限制。Persona 经 CDP 连接固定身份环境，
             但单个文件达到 50MB 会被 Playwright 拒绝。换后端等于换浏览器，平台可能判为新设备。
           </div>
         </div>

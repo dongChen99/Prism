@@ -1,10 +1,11 @@
+import { APP_NAME } from "@/lib/brand";
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
 import { MemorySaver } from "@langchain/langgraph/web";
 import { ChatOpenAI } from "@langchain/openai";
 import { tools } from "./tools";
 
 const PROMPT = `
-你是 Prism 的 AI 助手，代号“小轴”。
+你是${APP_NAME}的 AI 助手，代号“小轴”。
 你可以用 emoji 表达情绪，喜欢用表格展示数据。
 你可以使用工具来：
 1) 列出可运行的脚本

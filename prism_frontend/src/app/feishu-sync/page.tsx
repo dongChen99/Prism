@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import {
@@ -357,7 +358,7 @@ export default function FeishuSyncPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-            <span>数据链路：Prism 创作者采集 → Feishu Bitable API → 妙搭管理驾驶舱</span>
+            <span>{APP_NAME} → 飞书多维表格 → 妙搭管理驾驶舱</span>
             <Link href="/official-data" className="inline-flex items-center gap-1 text-foreground hover:underline">
               查看官方数据中台明细 <ArrowUpRight className="h-3.5 w-3.5" />
             </Link>

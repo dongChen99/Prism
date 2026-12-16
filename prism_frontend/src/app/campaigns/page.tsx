@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useMemo, useState } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { Plus, Search, Package, MoreHorizontal, Pause, Play, Trash2 } from "lucide-react"
@@ -111,7 +112,7 @@ export default function CampaignsPage() {
     return (
         <div className="mx-auto max-w-[1440px] space-y-5 px-4 py-4 md:px-6 md:py-5">
             <PageHeader
-                eyebrow="PRISM / CAMPAIGNS"
+                eyebrow={APP_NAME}
                 title="投放计划"
                 description="管理多账号、多素材、多日的矩阵投放"
                 actions={

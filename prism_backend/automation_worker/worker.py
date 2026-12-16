@@ -1179,9 +1179,9 @@ async def _check_single_account_login_worker(account_id: str, platform: str, coo
     }
 
     if platform == "bilibili":
-        result["login_status"] = "skipped"
-        result["error"] = "Bilibili login status is skipped"
-        return result
+        from myUtils.login_status_checker import login_status_checker
+
+        return await login_status_checker.check_single_account_login_status(account_id, platform, cookie_file)
 
     creator_urls = {
         "douyin": "https://creator.douyin.com/creator-micro/home",
@@ -1323,7 +1323,7 @@ async def _check_specific_accounts_status(account_ids: list[str]) -> dict:
     all_accounts = cookie_manager.list_flat_accounts()
     target_accounts = [
         acc for acc in all_accounts
-        if acc.get("account_id") in account_ids and acc.get("platform") != "bilibili"
+        if acc.get("account_id") in account_ids
     ]
 
     if not target_accounts:

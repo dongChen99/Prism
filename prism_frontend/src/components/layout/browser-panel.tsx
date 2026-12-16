@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { Monitor, X, RefreshCw, Trash2 } from "lucide-react"
@@ -288,7 +289,7 @@ export function BrowserPanel() {
           {canSwitchBotDesktop && <div role="group" aria-label="选择内置电脑" className="flex flex-wrap gap-1">
             {[0, 1, 2, 3, 4].map(slot => <button key={slot} type="button" aria-pressed={botDesktop === slot}
               onClick={() => setBotDesktop(slot)} className="rounded border border-border px-2 py-1 text-xs hover:bg-accent aria-pressed:bg-accent">
-              {slot === 0 ? "Prism 共享电脑" : `Hermes ${slot} 内置电脑`}
+              {slot === 0 ? `${APP_NAME} · 共享电脑` : `Hermes ${slot} 内置电脑`}
             </button>)}
           </div>}
           <p className="text-xs text-muted-foreground">{botDesktop ? `Hermes ${botDesktop} 的独立桌面${viaCmsProxy ? "（已通过公网网关同源加密透传）" : "，仅限此电脑访问"}。` : "这是 Docker 共享桌面；可操作已打开的窗口。切换视图不会结束账号会话。"}</p>

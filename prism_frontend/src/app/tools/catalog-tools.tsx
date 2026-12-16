@@ -268,7 +268,7 @@ export default function CatalogToolsSection() {
         <div className="space-y-4">
             <div className="flex items-center justify-between">
                 <p className="text-xs text-muted-foreground">
-                    显示完整业务工具目录。「调用 API」直接请求 Prism 后端，不运行本机 CLI；调用前请核对参数和操作影响。
+                    点击「调用 API」将直接请求后端服务。请先核对参数和操作影响。
                 </p>
                 <Button variant="outline" size="sm" className="rounded-lg text-xs" onClick={() => refetch()}>
                     <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />

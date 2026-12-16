@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import Image from "next/image"
 import Link from "next/link"
@@ -306,7 +307,7 @@ export default function WechatMpAnalyticsPage() {
   return (
     <div className="mx-auto max-w-[1440px] space-y-4 px-3 py-3 md:px-5 md:py-4">
       <PageHeader
-        eyebrow="PRISM / WECHAT MP"
+        eyebrow={APP_NAME}
         title="公众号数据"
         icon={<Image src="/wechatMp.svg" alt="公众号" width={20} height={20} className="object-contain" />}
         description="直接使用已登录的公众号 / 服务号 Cookie 从微信公众平台官方后台采集文章与阅读互动数据（无需 TikHub）"

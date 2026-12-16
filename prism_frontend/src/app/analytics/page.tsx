@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Image from "next/image"
 import Link from "next/link"
@@ -486,7 +487,7 @@ export default function AnalyticsPage() {
       const url = window.URL.createObjectURL(blob)
       const link = document.createElement("a")
       link.href = url
-      link.download = `prism_analytics_${Date.now()}.${format === "csv" ? "csv" : "xlsx"}`
+      link.download = `${APP_NAME}_作品分析_${Date.now()}.${format === "csv" ? "csv" : "xlsx"}`
       document.body.appendChild(link)
       link.click()
       window.URL.revokeObjectURL(url)
@@ -536,7 +537,7 @@ export default function AnalyticsPage() {
     <div className="mx-auto max-w-[1440px] space-y-4 px-3 py-3 md:px-5 md:py-4">
       {/* Executive Page Header */}
       <PageHeader
-        eyebrow="PRISM / TELEMETRY · DATA CENTER"
+        eyebrow={APP_NAME}
         title="数据中心（视频 + 图文）"
         icon={<BarChart3 className="h-5 w-5" />}
         description={

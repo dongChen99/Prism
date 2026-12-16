@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import * as React from "react"
 import Image from "next/image"
 import Link from "next/link"
@@ -36,7 +37,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { HermesLogoIcon } from "@/components/hermes-logo-icon"
-import GradientText from "@/components/GradientText"
 import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher"
 import { isModuleVisible, type ModuleKey } from "@/lib/module-visibility"
 import { cn } from "@/lib/utils"
@@ -291,7 +291,7 @@ export function SidebarNew({
         transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
         className={cn("relative flex h-screen flex-col border-r border-border bg-glass-strong text-foreground", className)}
       >
-        <div className="flex h-[52px] items-center justify-between border-b border-border px-4">
+        <div className={cn("flex min-h-[56px] shrink-0 items-center border-b border-border py-2", collapsed ? "justify-center" : "px-4")}>
           <AnimatePresence mode="wait">
             {!collapsed ? (
               <motion.div
@@ -302,26 +302,25 @@ export function SidebarNew({
                 transition={{ duration: 0.3 }}
                 className="flex items-center gap-3"
               >
-                <div className="relative">
-                  <img src="/logo.png" alt="Prism Logo" className="h-10 w-10 rounded-full object-cover ring-1 ring-border/80" />
+                <div className="relative shrink-0">
+                  <img src="/logo.png" alt="" className="h-10 w-10 rounded-full object-cover ring-1 ring-border/80" />
                   <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-white" />
                 </div>
-                <GradientText
-                  colors={["#FFFFFF", "#C8C8C8", "#FFFFFF"]}
-                  animationSpeed={14}
-                  className="whitespace-nowrap text-base font-semibold tracking-tight !mx-0 !justify-start"
-                >Prism</GradientText>
+                <span className="w-[7.5em] shrink-0 whitespace-normal text-[15px] font-semibold leading-5 tracking-wide">
+                  {APP_NAME}
+                </span>
               </motion.div>
             ) : (
               <motion.div
                 key="logo-icon"
+                title={APP_NAME}
                 initial={false}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.8 }}
                 transition={{ duration: 0.3 }}
               >
-                <div className="relative">
-                  <img src="/logo.png" alt="Prism Logo" className="h-10 w-10 rounded-full object-cover ring-1 ring-border/80" />
+                <div className="relative shrink-0">
+                  <img src="/logo.png" alt={APP_NAME} className="h-10 w-10 rounded-full object-cover ring-1 ring-border/80" />
                   <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-white" />
                 </div>
               </motion.div>

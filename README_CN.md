@@ -1,8 +1,8 @@
 <div align="center">
 
-# Prism
+# 东东全球自媒体矩阵管理平台
 
-**[本分支的 macOS 本机部署与第零阶段验证报告](docs/phase0-macos.md)** · [上游项目](https://github.com/Laihiujin/Prism)
+**[本分支的 macOS 本机部署与第零阶段验证报告](docs/phase0-macos.md)** · [上游开源项目 Prism](https://github.com/Laihiujin/Prism)
 
 **面向 MCN、短视频创作者的多账号多平台自动化矩阵分发**  
 **内嵌 Agentic Development Runtime —— 多 AI Agent 协同 Computer Use 自我迭代与闭环**  
@@ -21,7 +21,7 @@
 
 ---
 
-![Prism Demo](docs/demos/prism_demo.gif)
+![Upstream Prism Demo](docs/demos/prism_demo.gif)
 
 ---
 
@@ -43,7 +43,7 @@
 ### Docker Compose
 
 ```bash
-git clone https://github.com/Laihiujin/Prism.git
+git clone https://github.com/dongChen99/Prism.git
 cd Prism
 cp deploy/docker/.env.example .env
 docker compose up -d --build

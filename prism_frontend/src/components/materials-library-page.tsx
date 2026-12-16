@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { Suspense, startTransition, useEffect, useMemo, useState, type DragEvent } from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -828,7 +829,7 @@ function MaterialsPageContent({ view }: { view: MaterialView }) {
   return (
     <div className="mx-auto flex h-full max-w-[1440px] flex-col space-y-5 px-4 py-4 md:px-6 md:py-5">
       <PageHeader
-        eyebrow="PRISM / ASSET REGISTRY"
+        eyebrow={APP_NAME}
         title={view === "image" ? "图片素材" : view === "video" ? "视频素材" : view === "cover" ? "封面素材" : "素材管理"}
         description={
           view === "cover"

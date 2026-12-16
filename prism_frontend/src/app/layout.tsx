@@ -1,3 +1,4 @@
+import { APP_NAME } from "@/lib/brand";
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
@@ -9,12 +10,13 @@ import { Toaster } from "@/components/ui/toaster";
 import { PublishOtpDialog } from "@/components/publish/publish-otp-dialog";
 
 export const metadata: Metadata = {
-  title: "Prism - 矩阵发布控制台",
-  description: "Prism Engine · 多平台矩阵调度中心",
+  title: APP_NAME,
+  applicationName: APP_NAME,
+  description: `${APP_NAME}，集中管理多平台账号、发布任务和作品数据。`,
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Prism",
+    title: APP_NAME,
   },
 };
 

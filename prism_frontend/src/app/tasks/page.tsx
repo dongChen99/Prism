@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useEffect, useMemo, useState } from "react"
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
@@ -655,7 +656,7 @@ export default function TasksPage() {
         </DialogContent>
       </Dialog>
       <PageHeader
-        eyebrow="PRISM / OPERATIONS"
+        eyebrow={APP_NAME}
         title="任务中心"
         actions={
           <div className="ml-auto flex flex-wrap gap-3">

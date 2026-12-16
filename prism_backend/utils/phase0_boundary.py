@@ -21,7 +21,7 @@ def permitted(method, path, worker=False):
         return False
     if path.startswith(("/api/v1/auth/", "/api/v1/platforms/wechat-mp/login/")):
         return True
-    if path == "/api/v1/official-data/crawler/run":
+    if path in {"/api/v1/official-data/crawler/run", "/api/v1/creator/check-login-status"}:
         return True
     return path.startswith("/api/v1/tool-catalog/") and path.removeprefix("/api/v1/tool-catalog/") in _PREVIEW
 

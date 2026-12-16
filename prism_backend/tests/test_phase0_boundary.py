@@ -18,7 +18,7 @@ worker = TestClient(LocalVerification(app, worker=True), base_url="http://127.0.
 def test_local_console_can_read_and_collect():
     origin = {"Origin": "http://localhost:3000"}
     assert client.get("/health").status_code == 200
-    for path in ["official-data/crawler/run", "platforms/wechat-mp/login/start",
+    for path in ["creator/check-login-status", "official-data/crawler/run", "platforms/wechat-mp/login/start",
                  "auth/qrcode/generate", "tool-catalog/preview_note_xiaohongshu"]:
         assert client.post("/api/v1/" + path, headers=origin).status_code == 200
     assert worker.post("/qrcode/generate").status_code == 200

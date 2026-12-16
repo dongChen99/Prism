@@ -9,6 +9,7 @@ import httpx
 PLATFORMS = {
     "douyin": {"douyin"},
     "xiaohongshu": {"xiaohongshu"},
+    "bilibili": {"bilibili"},
     "wechat": {"wechat", "wechat_mp"},
     "channels": {"channels", "tencent"},
 }

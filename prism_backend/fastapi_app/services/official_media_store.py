@@ -230,6 +230,12 @@ def _opt_int(val: Any) -> Optional[int]:
     return None
 
 
+def _int_with_alias(row: Dict[str, Any], key: str, alias: str) -> Optional[int]:
+    """优先使用主字段的有效数值（包括 0），缺值再读兼容字段。"""
+    value = _opt_int(row.get(key))
+    return value if value is not None else _opt_int(row.get(alias))
+
+
 def _opt_float(val: Any) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return None
@@ -527,14 +533,15 @@ class OfficialMediaStore:
         raw_daily = payload.get("daily") if isinstance(payload.get("daily"), list) else []
 
         # 从日报或顶层提取最新总粉丝数
-        latest_followers = _opt_int(payload.get("followersTotal") or payload.get("followers_total"))
+        latest_followers = _int_with_alias(payload, "followersTotal", "followers_total")
         if latest_followers is None:
-            for d in sorted(raw_daily, key=lambda x: str((x or {}).get("statDate") or ""), reverse=True):
-                if isinstance(d, dict):
-                    ft = _opt_int(d.get("followersTotal") or d.get("followers_total"))
-                    if ft is not None:
-                        latest_followers = ft
-                        break
+            daily_rows = (d for d in raw_daily if isinstance(d, dict))
+            for d in sorted(
+                daily_rows, key=lambda x: _normalize_date(x.get("statDate") or x.get("stat_date")) or "", reverse=True
+            ):
+                latest_followers = _int_with_alias(d, "followersTotal", "followers_total")
+                if latest_followers is not None:
+                    break
 
         works_inserted = 0
         works_updated = 0
@@ -785,8 +792,8 @@ class OfficialMediaStore:
                 comments = _opt_int(row.get("comments"))
                 shares = _opt_int(row.get("shares"))
                 favorites = _opt_int(row.get("favorites"))
-                followers_total = _opt_int(row.get("followersTotal") or row.get("followers_total"))
-                net_followers = _opt_int(row.get("netFollowers") or row.get("net_followers"))
+                followers_total = _int_with_alias(row, "followersTotal", "followers_total")
+                net_followers = _int_with_alias(row, "netFollowers", "net_followers")
                 new_followers = _opt_int(extra.get("newFollowers") if extra.get("newFollowers") is not None else row.get("newFollowers"))
                 unfollows = _opt_int(extra.get("unfollows") if extra.get("unfollows") is not None else row.get("unfollows"))
                 profile_visits = _opt_int(extra.get("profileVisits") if extra.get("profileVisits") is not None else row.get("profileVisits"))

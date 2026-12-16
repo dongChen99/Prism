@@ -1,5 +1,6 @@
 "use client";
 
+import { APP_NAME } from "@/lib/brand";
 import { useChatRuntime, AssistantChatTransport } from "@assistant-ui/react-ai-sdk";
 import { AssistantRuntimeProvider, ThreadPrimitive, ComposerPrimitive, MessagePrimitive } from "@assistant-ui/react";
 import { useState, useEffect, useRef } from "react";
@@ -422,7 +423,7 @@ export function AgentChat() {
                                 </div>
                                 <div className="text-center mt-3">
                                     <p className="text-[10px] text-foreground/30 font-medium tracking-wide uppercase">
-                                        Powered by OpenClaw & Prism AI
+                                        {APP_NAME} · 由 OpenClaw 提供支持
                                     </p>
                                 </div>
                             </ComposerPrimitive.Root>

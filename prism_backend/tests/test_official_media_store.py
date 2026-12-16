@@ -1,4 +1,6 @@
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -172,6 +174,38 @@ def test_ingest_deep_creator_metrics_and_idempotency(tmp_path):
     assert len(daily) == 2
     runs = store.list_runs()
     assert len(runs) == 5
+
+
+def test_zero_followers_overrides_older_values_without_filling_missing_days(tmp_path):
+    db = tmp_path / "followers.db"
+    store = OfficialMediaStore(db_path=db)
+    account = {"platform": "douyin", "publicAccountId": "zero", "accountName": "零值测试"}
+    store.ingest({**account, "followersTotal": 9, "daily": [
+        {"statDate": "2026-12-02", "followersTotal": 9, "netFollowers": 2},
+    ]}, sync_to_analytics=False)
+    store.ingest({**account, "daily": [
+        {"statDate": "2026-12-01", "followers_total": 8, "net_followers": -1},
+        {"stat_date": "2026-12-02", "followersTotal": 0, "netFollowers": 0},
+        {"statDate": "2026-12-03", "views": 20},
+    ]}, sync_to_analytics=False)
+    assert store.list_accounts()[0]["followers_total"] == 0
+    # The daily aggregate can coalesce NULL to zero. Verify the actual stored values.
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute(
+            "SELECT followers_total, net_followers FROM official_media_daily ORDER BY stat_date"
+        ).fetchall() == [(8, -1), (0, 0), (None, None)]
+
+
+def test_top_level_follower_zero_has_priority_over_alias_and_daily(tmp_path):
+    store = OfficialMediaStore(db_path=tmp_path / "account.db")
+    account = {"platform": "bilibili", "publicAccountId": "new", "accountName": "新账号"}
+    store.ingest({**account, "followersTotal": None, "followers_total": 5}, sync_to_analytics=False)
+    assert store.list_accounts()[0]["followers_total"] == 5
+    store.ingest({
+        **account, "followersTotal": 0, "followers_total": 5,
+        "daily": [{"statDate": "2026-12-01", "followersTotal": 6}],
+    }, sync_to_analytics=False)
+    assert store.list_accounts()[0]["followers_total"] == 0
 
 
 def test_daily_series_anchors_to_latest_stat_date_for_exact_n_days(tmp_path):

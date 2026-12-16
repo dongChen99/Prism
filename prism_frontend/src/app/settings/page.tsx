@@ -455,8 +455,8 @@ export default function SettingsPage() {
       })
       const payload = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(payload?.detail || "设置失败")
-      if (!payload.restarted) throw new Error(payload.error || "已保存，但 prism-celery 未能自动重启")
-      toast({ title: "已更新发布并发数", description: `prism-celery 已按 ${value} 个并发重启` })
+      if (!payload.restarted) throw new Error(payload.error || "已保存，但发布服务未能自动重启")
+      toast({ title: "已更新发布并发数", description: `发布服务已按 ${value} 个并发重启` })
     } catch (err) {
       toast({ variant: "destructive", title: "设置失败", description: getErrorMessage(err) })
     } finally {
@@ -896,7 +896,7 @@ export default function SettingsPage() {
               <div className="min-w-0">
                 <div className="font-medium text-foreground">发布任务并发数</div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  同时执行的发布任务数（不同账号并行，同一账号始终串行）。保存后自动重启 prism-celery，执行中的任务会重新排队。
+                  同时执行的发布任务数（不同账号并行，同一账号始终串行）。保存后自动重启发布服务，执行中的任务会重新排队。
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-3">
@@ -928,7 +928,7 @@ export default function SettingsPage() {
               <div>
                 <div className="text-sm text-muted-foreground">默认自动化运行时</div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  Prism 统一使用 Patchright，确保登录、发布与队列任务采用同一自动化行为。
+                  登录、发布和队列任务统一使用 Patchright。
                 </div>
               </div>
               <div className="flex flex-wrap gap-3">

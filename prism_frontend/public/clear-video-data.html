@@ -269,7 +269,7 @@
                 clearBtn.innerHTML = '重试';
 
                 if (error.message.includes('Failed to fetch')) {
-                    showStatus('❌ 无法连接到后端服务，请确保 Prism 后端正在运行', 'error');
+                    showStatus('❌ 无法连接到后端服务，请确认服务正在运行', 'error');
                 }
             }
         }
@@ -285,7 +285,7 @@
                     showStatus('✅ 后端服务连接正常，准备就绪', 'success');
                 }
             } catch (error) {
-                showStatus('⚠️ 警告：无法连接到 Prism 后端，请先启动后端', 'warning');
+                showStatus('⚠️ 无法连接到后端，请先启动后端服务', 'warning');
                 document.getElementById('clearBtn').disabled = true;
             }
         });

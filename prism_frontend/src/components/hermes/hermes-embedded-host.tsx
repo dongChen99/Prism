@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useEffect, useMemo, useState } from "react"
 
 import { API_ENDPOINTS } from "@/lib/env"
@@ -89,7 +90,7 @@ export function HermesEmbeddedHost({ active }: { active: boolean }) {
             return true
           }
           setReady(false)
-          setStartupError("Hermes Dashboard 已运行，但当前只对宿主机开放。请在宿主机打开 Prism，或让管理员配置受认证的 Dashboard 访问地址。")
+          setStartupError(`Hermes Dashboard 已运行，但当前只对宿主机开放。请在宿主机打开${APP_NAME}，或让管理员配置受认证的 Dashboard 访问地址。`)
         } else {
           setReady(true)
           setDashboardUrl(url.href)

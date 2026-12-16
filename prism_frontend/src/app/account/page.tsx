@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import NextImage from "next/image"
 import { useSearchParams } from "next/navigation"
@@ -486,7 +487,7 @@ function AccountPageContent() {
     if (expired.length) {
       toast({ variant: "destructive", title: `${expired.length} 个账号已掉线`, description: `${expired.join("、")}，请重新登录` })
       if (typeof window !== "undefined" && "Notification" in window) {
-        const send = () => new Notification("Prism 账号掉线提醒", { body: `${expired.join("、")} 已掉线，请重新登录` })
+        const send = () => new Notification(`${APP_NAME} · 账号掉线提醒`, { body: `${expired.join("、")} 已掉线，请重新登录` })
         if (Notification.permission === "granted") send()
         else if (Notification.permission !== "denied") Notification.requestPermission().then((p) => { if (p === "granted") send() })
       }
@@ -495,6 +496,10 @@ function AccountPageContent() {
       toast({ variant: "destructive", title: `${failed.length} 个账号检测失败`, description: `${failed.join("、")}，请稍后重试或重新登录` })
     }
     if (!expired.length && !failed.length) {
+      if (!list.length || list.some(d => d.login_status !== "logged_in")) {
+        toast({ title: "检测未完成", description: "部分账号未返回有效的登录状态，请稍后重试。" })
+        return
+      }
       toast({ variant: "success", title: "检测完成", description: "所检测账号均在线" })
     }
   }, [accounts, toast])
@@ -1268,15 +1273,7 @@ function AccountPageContent() {
       id: "login_status",
       header: "登录状态",
       cell: ({ row }) => {
-        // B站特殊处理：无论 login_status 是什么，都默认显示为在线（因为使用biliup库）
-        const platform = row.original.platform
-        let loginStatus = (row.original as any).login_status || "unknown"
-
-        if (platform === "bilibili") {
-          // B站账号始终显示为在线
-          loginStatus = "logged_in"
-        }
-
+        const loginStatus = row.original.login_status || "unknown"
         const loginConfig = loginStatusMap[loginStatus] || { label: loginStatus, variant: "outline" }
         const accountId = row.original.id
 
@@ -1377,7 +1374,7 @@ function AccountPageContent() {
   return (
     <div className="mx-auto max-w-[1440px] space-y-5 px-4 py-4 md:px-6 md:py-5">
       <PageHeader
-        eyebrow="PRISM / ACCOUNT MATRIX"
+        eyebrow={APP_NAME}
         title="账号管理"
         // description="集中管理矩阵账号，支持扫码绑定"
         actions={

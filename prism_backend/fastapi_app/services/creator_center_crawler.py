@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -712,6 +712,90 @@ async def crawl_channels_account(account: Dict[str, Any]) -> Dict[str, Any]:
 # ===========================================================================
 
 
+_XHS_TIMEZONE = timezone(timedelta(hours=8))
+
+
+def _xhs_datetime(raw: Any) -> Optional[datetime]:
+    """Creator Center uses local date strings as well as Unix seconds and milliseconds."""
+    text = str(raw or "").strip()
+    try:
+        if text.isdigit():
+            if len(text) == 8:
+                return datetime.strptime(text, "%Y%m%d")
+            if len(text) not in (10, 13):
+                return None
+            seconds = int(text) / (1000 if len(text) == 13 else 1)
+            return datetime.fromtimestamp(seconds, tz=_XHS_TIMEZONE).replace(tzinfo=None)
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt.astimezone(_XHS_TIMEZONE).replace(tzinfo=None) if dt.tzinfo else dt
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+# Match complete series keys. A home visit, an impression and a read are distinct.
+_XHS_DAILY = {
+    "view_list": "views", "read_list": "views", "view_count_list": "views",
+    "like_list": "likes", "comment_list": "comments", "share_list": "shares",
+    "collect_list": "favorites", "net_rise_fans_count_list": "netFollowers",
+    "net_fans_list": "netFollowers", "total_fans_count_list": "followersTotal",
+    "total_fans_list": "followersTotal", "rise_fans_list": "newFollowers",
+    "loss_fans_count_list": "unfollows", "cancel_fans_list": "unfollows",
+    "home_view_list": "profileVisits", "publish_note_num_list": "publishedPosts",
+    "impl_count_list": "exposureCount", "danmaku_list": "danmaku",
+}
+_XHS_EXTRA = {"profileVisits", "newFollowers", "unfollows", "publishedPosts", "exposureCount", "danmaku"}
+
+
+def _merge_xhs_daily(data: Dict[str, Any], days: Dict[str, Dict[str, Any]]) -> None:
+    for window in ("half_year", "ninety", "thirty", "seven", None):
+        series = data.get(window) if window else data
+        if not isinstance(series, dict):
+            continue
+        added = False
+        for key, field in _XHS_DAILY.items():
+            points = series.get(key)
+            if not isinstance(points, list):
+                continue
+            for pt in points:
+                if not isinstance(pt, dict):
+                    continue
+                date = _xhs_datetime(pt.get("date") or pt.get("stat_date") or pt.get("day"))
+                value = _opt_num(pt.get("value") if pt.get("value") is not None else pt.get("count"))
+                if date is None or value is None:
+                    continue
+                day = date.date().isoformat()
+                row = days.setdefault(day, {"statDate": day, "extraMetrics": {}})
+                target = row["extraMetrics"] if field in _XHS_EXTRA else row
+                target[field] = value
+                added = True
+        if added:
+            break
+
+
+async def _load_more_xhs_notes(page, works: Dict[str, Any], total: Optional[int]) -> None:
+    """Only scroll the creator's current list. Stop on a complete or stalled page."""
+    if total is None or not works or len(works) >= total:
+        return
+    for _ in range(40):
+        before = len(works)
+        scrolled = await page.locator("div.content").evaluate_all(
+            """nodes => {
+                const panel = nodes.find(el => el.clientHeight > 0 && el.scrollHeight > el.clientHeight);
+                if (!panel) return false;
+                panel.scrollTop = panel.scrollHeight;
+                return true;
+            }"""
+        )
+        if not scrolled:
+            break
+        for _ in range(20):
+            await asyncio.sleep(0.25)
+            if len(works) > before:
+                break
+        if len(works) == before or len(works) >= total:
+            break
+
+
 async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
     """通过 Prism 内嵌浏览器上下文加载账号 Cookie，抓取小红书创作者中心笔记与 30 天日报。"""
     from pathlib import Path  # noqa: PLC0415
@@ -732,6 +816,7 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
     works_map: Dict[str, Dict[str, Any]] = {}
     day_map: Dict[str, Dict[str, Any]] = {}
     user_info_ok = False
+    expected_notes: Optional[int] = None
 
     pw = await async_playwright().start()
     browser = ctx = None
@@ -751,9 +836,7 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
             wid = str(note.get("id") or note.get("note_id") or "").strip()
             if not wid:
                 return
-            pub_ts = _opt_num(note.get("post_time") or note.get("time"))
-            if pub_ts and pub_ts > 1e12:
-                pub_ts = int(pub_ts // 1000)
+            published = _xhs_datetime(note.get("post_time") or note.get("time"))
             existing = works_map.get(wid) or {
                 "workId": wid,
                 "title": "",
@@ -771,11 +854,16 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
             }
             if note.get("display_title") or note.get("title"):
                 existing["title"] = str(note.get("display_title") or note.get("title") or "").strip()[:300]
-            cover = note.get("cover_url") or (note.get("cover") or {}).get("url") if isinstance(note.get("cover"), dict) else note.get("cover")
-            if cover:
-                existing["coverUrl"] = str(cover)
-            if pub_ts:
-                existing["publishedAt"] = datetime.fromtimestamp(pub_ts).isoformat(timespec="seconds")
+            cover = note.get("cover_url") or note.get("cover")
+            images = note.get("images_list")
+            if not cover and isinstance(images, list) and images:
+                cover = images[0]
+            if isinstance(cover, dict):
+                cover = cover.get("url")
+            if isinstance(cover, str) and cover.startswith(("https://", "http://")):
+                existing["coverUrl"] = cover
+            if published:
+                existing["publishedAt"] = published.isoformat(timespec="seconds")
             for src_k, dst_k in (
                 ("read_count", "views"),
                 ("view_count", "views"),
@@ -794,23 +882,24 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 if nv is not None:
                     existing[dst_k] = nv
             ex = existing["extraMetrics"]
-            imp = _opt_num(note.get("imp_count") or note.get("exposure_count"))
+            imp = _opt_num(note.get("imp_count") if note.get("imp_count") is not None else note.get("exposure_count"))
             if imp is not None:
                 ex["exposureCount"] = imp
                 existing["exposureCount"] = imp
-            ctr = _pct(note.get("cover_click_rate") or note.get("click_rate"))
+            ctr = _pct(next((note[k] for k in ("coverClickRate", "cover_click_rate", "click_rate")
+                             if note.get(k) is not None), None))
             if ctr is not None:
                 ex["coverCtr"] = ctr
-            avg_t = _opt_float(note.get("avg_view_time") or note.get("view_time_avg"))
+            avg_t = _opt_float(note.get("avg_view_time") if note.get("avg_view_time") is not None else note.get("view_time_avg"))
             if avg_t is not None:
                 ex["avgPlayTimeSec"] = avg_t
-            fans_inc = _opt_num(note.get("increase_fans_count") or note.get("new_fans"))
+            fans_inc = _opt_num(note.get("increase_fans_count") if note.get("increase_fans_count") is not None else note.get("new_fans"))
             if fans_inc is not None:
                 ex["followCount"] = fans_inc
             works_map[wid] = existing
 
         async def _on_resp(resp):
-            nonlocal public_account_id, account_name, user_info_ok
+            nonlocal public_account_id, account_name, user_info_ok, expected_notes
             u = resp.url
             try:
                 if "/api/galaxy/user/info" in u:
@@ -822,7 +911,11 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                         account_name = str(data.get("userName") or account_name)
                 elif "/api/galaxy/v2/creator/note/user/posted" in u:
                     j = await resp.json()
-                    for n in (j.get("data") or {}).get("notes") or []:
+                    posted = j.get("data") or {}
+                    for tag in posted.get("tags") or []:
+                        if isinstance(tag, dict) and tag.get("checked"):
+                            expected_notes = _opt_num(tag.get("notes_count"))
+                    for n in posted.get("notes") or []:
                         if isinstance(n, dict):
                             _ingest_note(n)
                 elif "/api/galaxy/creator/datacenter/note/analyze/list" in u:
@@ -833,52 +926,7 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                             _ingest_note(n)
                 elif "/api/galaxy/v2/creator/datacenter/account/base" in u:
                     j = await resp.json()
-                    data_node = j.get("data") or {}
-                    thirty = (
-                        data_node.get("half_year")
-                        or data_node.get("ninety")
-                        or data_node.get("thirty")
-                        or data_node
-                    )
-                    if isinstance(thirty, dict):
-                        for k, arr in thirty.items():
-                            if not isinstance(arr, list):
-                                continue
-                            for pt in arr:
-                                if not isinstance(pt, dict):
-                                    continue
-                                raw_d = str(pt.get("date") or pt.get("stat_date") or pt.get("day") or "").strip()
-                                stat_date = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 and raw_d.isdigit() else raw_d[:10]
-                                if len(stat_date) != 10 or stat_date[4] != "-":
-                                    continue
-                                cur = day_map.setdefault(
-                                    stat_date,
-                                    {"statDate": stat_date, "views": None, "likes": None, "comments": None, "shares": None, "favorites": None, "followersTotal": None, "netFollowers": None, "extraMetrics": {}},
-                                )
-                                val = _opt_num(pt.get("value") if pt.get("value") is not None else pt.get("count"))
-                                if val is None:
-                                    continue
-                                lk = k.lower()
-                                if any(w in lk for w in ("view", "read", "imp")):
-                                    cur["views"] = val
-                                elif "like" in lk:
-                                    cur["likes"] = val
-                                elif "comment" in lk:
-                                    cur["comments"] = val
-                                elif "share" in lk:
-                                    cur["shares"] = val
-                                elif "collect" in lk or "fav" in lk:
-                                    cur["favorites"] = val
-                                elif "rise_fan" in lk or "new_fan" in lk:
-                                    cur["extraMetrics"]["newFollowers"] = val
-                                elif "cancel_fan" in lk or "unfollow" in lk:
-                                    cur["extraMetrics"]["unfollows"] = val
-                                elif "net_fan" in lk:
-                                    cur["netFollowers"] = val
-                                elif "total_fan" in lk:
-                                    cur["followersTotal"] = val
-                                elif "home" in lk or "visit" in lk:
-                                    cur["extraMetrics"]["profileVisits"] = val
+                    _merge_xhs_daily(j.get("data") or {}, day_map)
             except Exception:
                 pass
 
@@ -892,6 +940,8 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
             await asyncio.sleep(3.5)
             if "/login" in (page.url or "").lower():
                 raise RuntimeError("小红书登录态已失效，请在内置电脑或账号管理重新扫码登录")
+            if target_url.endswith("/note-manager"):
+                await _load_more_xhs_notes(page, works_map, expected_notes)
 
         if not user_info_ok and not works_map and not day_map:
             raise RuntimeError("小红书创作者中心未返回账号信息，请检查登录态或使用内置电脑 Chrome 扩展采集")
@@ -904,14 +954,15 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
 
     works = list(works_map.values())
     daily = sorted(day_map.values(), key=lambda x: x["statDate"])
+    coverage = f"{len(works)}/{expected_notes}" if expected_notes is not None else str(len(works))
     return {
         "runId": f"local_xhs_{secrets.token_hex(6)}",
         "platform": "xiaohongshu",
         "publicAccountId": public_account_id,
         "accountName": account_name,
         "sourcePage": "https://creator.xiaohongshu.com/new/note-manager",
-        "windowLabel": f"本地爬虫 · 小红书{len(works)}篇笔记 + {len(daily)}天日报",
-        "collectorVersion": "local-1.3.0",
+        "windowLabel": f"本地爬虫 · 小红书{coverage}篇笔记 + {len(daily)}天日报",
+        "collectorVersion": "local-1.4.0",
         "startedAt": started_at,
         "works": works,
         "daily": daily,

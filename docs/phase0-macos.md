@@ -1,8 +1,16 @@
-# Prism 本机部署与第零阶段验证
+# 东东全球自媒体矩阵管理平台 · 本机部署与第零阶段验证
 
 2026 年 12 月 16 日，基于 [Laihiujin/Prism 04a2e178](https://github.com/Laihiujin/Prism/tree/04a2e178cbdf8e8a344fa068506e33e3dd7cb738)。保留上游历史和许可。本次只验证 macOS Apple Silicon 上的核心服务。账号、素材、运行数据和浏览器均不随仓库分发。
 
-**可以在本机开展下一次授权测试。四站均有登录入口，尚未验证账号授权、平台端内容预览、真实统计或公开发表。** 当前验证模式限制写操作，正式发布和存草稿工具会被 API 拒绝。控制台可能仍显示相关按钮。不要对外开放服务端口。
+**验证模式支持账号登录、显式登录状态检查及指定账号的本地采集。** 正式发布和存草稿工具会被 API 拒绝。控制台可能仍显示相关按钮。不要对外开放服务端口。后文中的未登录测试是首轮基线。真实账号信息与具体运营数据只保存在本机。
+
+## 账号采集复测说明
+
+- 抖音的粉丝总量与新增、取关、主页访问可能覆盖不同天数。作品播放量为零且存在互动的记录需要回到后台核对。不能直接用来计算互动率。
+- 小红书会按当前列表显示的总量继续加载笔记，在无法滚动、没有新增或达到 40 次滚动时停止。请核对采集记录中的实际数量与列表总量。日报按北京时间解析时间戳，阅读、曝光、主页访问和播放时长分别处理。曝光和点击率等深度指标只覆盖笔记分析实际返回的作品。
+- 账号页手动检测 B 站会核对平台登录状态与绑定身份，自动轮询仍不包含 B 站。已发布视频列表为空时，单稿数据能力仍需有投稿的账号复测。
+- 作品分析中缺失数据仍可能显示为零。总粉丝数或净增为零的有效值现已在官方数据表中保留。验证时应同时核对有效指标、时间窗口、作品数、所属账号和重复采集后的行数。
+- 公众号和视频号各自需要授权。本轮没有验证公开发布、创建草稿或预览推送。
 
 ## 在已安装的机器上使用
 
@@ -90,7 +98,7 @@ prism_backend/.venv/bin/python -I -B prism_backend/scripts/dev/diagnose_douyin_n
   .venv/bin/python -B -m pytest -q tests/test_{note_presets_and_draft_preview,douyin_note_empty_params,douyin_content_validation,douyin_schedule_timezone,xiaohongshu_preview_guards,channels_creator_center,creator_center_errors,official_media_store,analytics_owner_transactions,wechat_mp_and_weibo_fixes,tencent_account_selection}.py \
     tests/test_{creator_publish_module,p0_publish_guards,publish_draft_guards,publish_path_guards,publish_reliability,publish_task_arguments,publish_unified_interface,publish_verification,publish_verification_transient,publishing_guard,login_result_delivery}.py \
     tests/test_runtime_lock{,_http,_real_redis}.py tests/test_douyin_login_identity.py \
-    tests/test_publish_runtime_guard.py tests/test_phase0_boundary.py
+    tests/test_publish_runtime_guard.py tests/test_phase0_boundary.py tests/test_creator_metrics_xhs.py tests/test_bili_account_status.py
 )
 ```
 
@@ -98,4 +106,4 @@ prism_backend/.venv/bin/python -I -B prism_backend/scripts/dev/diagnose_douyin_n
 
 授权后一次只接一个自有账号，先对照平台后台的历史作品。确认账号归属、作品 ID、统计口径和数据时间后，再使用批准的测试素材做单站预览。抖音图文修复前不进入正式发布。视频号手机预览可能产生真实推送。公众号草稿不等于公开文章。
 
-可在平台仅有一个已绑定账号时使用 `prism_backend/.venv/bin/python scripts/phase0-smoke.py --collect douyin`，显式执行读取和本地入库。其余平台参数为 `xiaohongshu`、`channels` 和 `wechat`。多账号时脚本会停止，避免默认采集所有账号。记录实际可用字段后再决定是否继续二开。
+可在平台仅有一个已绑定账号时使用 `prism_backend/.venv/bin/python scripts/phase0-smoke.py --collect douyin`，显式执行读取和本地入库。其余平台参数为 `xiaohongshu`、`bilibili`、`channels` 和 `wechat`。多账号时脚本会停止，避免默认采集所有账号。记录实际可用字段后再决定是否继续二开。

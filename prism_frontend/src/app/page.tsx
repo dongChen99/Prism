@@ -1,5 +1,6 @@
 "use client"
 
+import { APP_NAME } from "@/lib/brand"
 import { useEffect, useMemo, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 
@@ -240,9 +241,8 @@ export default function DashboardPage() {
   return (
     <div className="mx-auto max-w-[1440px] space-y-5 px-4 py-4 md:px-6 md:py-5">
       <PageHeader
-        eyebrow="PRISM / CONTROL CENTER"
-        title="矩阵投放仪表盘"
-        // description="快手、抖音、视频号、小红书统一监控"
+        eyebrow="矩阵投放仪表盘"
+        title={APP_NAME}
         actions={
           isRefreshing && (
             <Badge className="rounded-2xl border-border bg-black text-xs text-primary">

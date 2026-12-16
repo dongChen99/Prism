@@ -96,14 +96,33 @@ class LoginStatusChecker:
             "error": None,
         }
 
-        # B站账号默认在线(使用不同登录机制)
         if platform == "bilibili":
-            result["login_status"] = "logged_in"
-            result["error"] = "B站账号使用不同登录机制,默认标记为在线"
-            logger.info(f"[LoginStatusChecker] {account_id} (bilibili) 默认标记为在线")
+            # A successful navigation response must refer to the bound account.
+            from myUtils.fast_cookie_validator import FastCookieValidator
 
-            # 更新数据库状态为在线
-            self.update_login_status(account_id, platform, "logged_in")
+            state = "error"
+            try:
+                matches = [acc for acc in cookie_manager.list_flat_accounts()
+                           if acc["platform"] == platform and acc["account_id"] == account_id
+                           and acc["cookie_file"] == cookie_file]
+                if len(matches) != 1 or not matches[0].get("user_id"):
+                    raise ValueError("Missing or ambiguous account binding")
+                expected = str(matches[0]["user_id"])
+                check = await FastCookieValidator().validate_cookie_fast(
+                    platform, account_file=str(cookie_manager._resolve_cookie_path(cookie_file)),
+                    timeout=10, include_raw=True, fallback=False,
+                )
+                nav = check.get("data") or {}
+                data = nav.get("data") or {}
+                if nav.get("code") == 0 and data.get("isLogin") is True and str(data.get("mid") or "") == expected:
+                    state = "logged_in"
+                elif nav.get("code") == -101 or (nav.get("code") == 0 and data.get("isLogin") is False):
+                    state = "session_expired"
+            except Exception:
+                logger.warning("[LoginStatusChecker] B站登录状态检测失败")
+            result["login_status"] = state
+            result["error"] = {"session_expired": "B站登录已过期", "error": "无法确认B站账号身份"}.get(state)
+            self.update_login_status(account_id, platform, state)
             return result
 
         # 获取创作者中心URL
