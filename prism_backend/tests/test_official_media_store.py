@@ -8,6 +8,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from fastapi_app.services.official_media_store import OfficialMediaStore
+from myUtils.analytics_db import ensure_analytics_schema
 
 
 def test_ingest_deep_creator_metrics_and_idempotency(tmp_path):
@@ -295,3 +296,82 @@ def test_incremental_collection_requires_same_account_version_and_works(tmp_path
     assert store.has_collected_works(**account)
     for other in ({"platform": "channels"}, {"public_account_id": "second"}, {"collector_version": "v3"}):
         assert not store.has_collected_works(**{**account, **other})
+
+
+def test_interaction_sync_archives_changes_and_patches_matching_owner_only(tmp_path):
+    database = tmp_path / "interactions.db"
+    store = OfficialMediaStore(database)
+    ensure_analytics_schema(database)
+    for account in ("public-owner", "other-owner"):
+        store.ingest({
+            "platform": "douyin",
+            "publicAccountId": account,
+            "accountName": "测试",
+            "works": [{"workId": "sample", "likes": 8, "comments": 5, "views": 20, "shares": 4}],
+        }, sync_to_analytics=False)
+    with sqlite3.connect(database) as conn:
+        conn.executemany(
+            """
+            INSERT INTO video_analytics (platform, video_id, account_id, like_count, comment_count,
+                play_count, share_count, last_updated, raw_data)
+            VALUES ('douyin', 'sample', ?, 8, 5, 20, 4, '2026-12-01', '{}')
+            """,
+            [("local-owner",), ("other-local",), (None,)],
+        )
+
+    def observe(time, **values):
+        return store.apply_work_interactions(
+            "douyin", "public-owner", [{"workId": "sample", **values}], f"2026-12-16T{time}+08:00",
+            analytics_account_id="local-owner",
+        )
+
+    assert observe("12:00:00", likes=8, comments=5) == 1
+    assert observe("12:05:00", likes=8, comments=5) == 1
+    assert observe("12:10:00", likes=0, comments=None) == 1
+    assert observe("12:15:00", likes=True, comments=-1) == 0
+    assert observe("12:07:00", likes=10, comments=10) == 0
+    assert store.apply_work_interactions(
+        "douyin", "public-owner", [{"workId": "missing", "likes": 4}], "2026-12-16T12:15:00+08:00"
+    ) == 0
+
+    changed, baseline = store.list_work_interactions("douyin", "public-owner", "sample")
+    assert (changed["likes"], changed["comments"]) == (0, 5)
+    assert (baseline["likes"], baseline["comments"]) == (8, 5)
+    assert baseline["observed_at"] == "2026-12-16 12:00:00.000000"
+    assert baseline["last_observed_at"] == "2026-12-16 12:05:00.000000"
+    assert store.list_work_interactions("douyin", "other-owner", "sample") == []
+
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute(
+            "SELECT likes, comments, views, shares FROM official_media_works ORDER BY id"
+        ).fetchall() == [(0, 5, 20, 4), (8, 5, 20, 4)]
+        assert conn.execute(
+            "SELECT like_count, comment_count, play_count, share_count, last_updated, raw_data FROM video_analytics ORDER BY id"
+        ).fetchall() == [(0, 5, 20, 4, '2026-12-01', '{}'), (8, 5, 20, 4, '2026-12-01', '{}'),
+                        (8, 5, 20, 4, '2026-12-01', '{}')]
+
+    assert store.clear_works(platform="douyin") == 2
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM official_media_work_interactions").fetchone()[0] == 0
+
+
+def test_interaction_sync_can_discover_confirmed_published_works_without_faking_metrics(tmp_path):
+    database = tmp_path / "new_works.db"
+    store = OfficialMediaStore(database)
+    assert store.apply_work_interactions("xiaohongshu", "public", [
+        {"workId": "published", "publishStatus": "已发布", "publishedAt": "2026-12-15T11:23:00",
+         "title": "", "likes": 0, "comments": None},
+        {"workId": "draft", "publishStatus": "草稿", "publishedAt": "2026-12-15T11:23:00", "likes": 0},
+        {"workId": "no-date", "publishStatus": "已发布", "likes": 0},
+        {"workId": "future", "publishStatus": "已发布", "publishedAt": "2026-12-17T11:23:00", "likes": 0},
+    ], "2026-12-16T12:00:00+08:00", analytics_account_id="local", account_name="测试") == 1
+
+    detail = store.get_work_detail("xiaohongshu", "published")
+    assert detail["likes"] == 0 and detail["comments"] is None
+    assert detail["views"] is None and detail["shares"] is None
+    assert store.list_works(platform="xiaohongshu")["total"] == 1
+    assert store.list_accounts(platform="xiaohongshu")[0]["works_count"] == 1
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute(
+            "SELECT account_id, like_count, comment_count, play_count, share_count FROM video_analytics"
+        ).fetchall() == [("local", 0, None, None, None)]

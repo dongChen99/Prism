@@ -48,6 +48,7 @@ import {
 } from "lucide-react"
 import { ConfirmModal } from "./components/ConfirmModal"
 import { ActionRow } from "./components/ActionRow"
+import { InteractionSyncCard } from "./components/InteractionSyncCard"
 import {
   type PlatformBrowserChoice,
   type PlatformBrowserKey,
@@ -587,6 +588,8 @@ export default function SettingsPage() {
           hint={browserRuntimeInfo?.activeRuntime ? `当前生效: ${browserRuntimeInfo.activeRuntime}` : "当前未就绪"}
         />
       </div>
+
+      <InteractionSyncCard />
 
       {/* CMS 后台入口：登录模式 / 无头等系统配置都在 CMS 页 */}
       <Card className="border-border/70 bg-card">

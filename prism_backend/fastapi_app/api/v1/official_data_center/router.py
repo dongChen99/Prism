@@ -31,7 +31,7 @@ import io
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -39,6 +39,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from fastapi_app.core.config import settings
+from fastapi_app.services.interaction_sync import InteractionSyncSettings, get_interaction_schedule
 from fastapi_app.services.official_data_hub import (
     OfficialDataError,
     OfficialDataHub,
@@ -303,6 +304,27 @@ async def get_creator_work_detail(platform: str, work_id: str):
         return JSONResponse(status_code=422, content={"success": False, "error": str(exc)})
     except Exception as exc:  # noqa: BLE001
         return _unexpected_response("work_detail", exc)
+
+
+@router.get("/interaction-sync/settings")
+def get_work_interaction_sync() -> Dict[str, Any]:
+    return {"success": True, "data": get_interaction_schedule().status()}
+
+
+@router.put("/interaction-sync/settings")
+def save_work_interaction_sync(payload: InteractionSyncSettings) -> Dict[str, Any]:
+    return {"success": True, "data": get_interaction_schedule().configure(payload)}
+
+
+@router.get("/interaction-sync/history")
+def list_work_interaction_history(
+    platform: Literal["douyin", "xiaohongshu"],
+    account_id: str = Query(..., min_length=1),
+    work_id: str = Query(..., min_length=1),
+    limit: int = Query(200, ge=1, le=1000),
+) -> Dict[str, Any]:
+    items = get_media_store().list_work_interactions(platform, account_id, work_id, limit=limit)
+    return {"success": True, "data": {"items": items}}
 
 
 @router.post("/crawler/run")

@@ -17,6 +17,8 @@ def permitted(method, path, worker=False):
         return path.startswith(("/qrcode/", "/sms/", "/creator/", "/account/"))
     if method == "DELETE":
         return path.startswith("/api/v1/auth/sessions/")
+    if method == "PUT":
+        return path == "/api/v1/official-data/interaction-sync/settings"
     if method != "POST":
         return False
     if path.startswith(("/api/v1/auth/", "/api/v1/platforms/wechat-mp/login/")):

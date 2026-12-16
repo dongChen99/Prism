@@ -1,6 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Image from "next/image"
 import Link from "next/link"
 import { useParams } from "next/navigation"
@@ -55,9 +56,19 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 const LOCAL_CRAWLABLE = new Set(["douyin", "xiaohongshu", "bilibili", "channels", "wechat"])
 
+async function readOfficialData<T>(path: string, options: Parameters<typeof fetch>[1]): Promise<T> {
+  const response = await fetch(`/api/v1/official-data/${path}`, { cache: "no-store", ...options })
+  const payload = await response.json()
+  if (!response.ok || payload?.data == null) {
+    throw new Error("读取已采集数据失败")
+  }
+  return payload.data
+}
+
 export default function OfficialDataPlatformPage() {
   const params = useParams()
   const { toast } = useToast()
+  const queryClient = useQueryClient()
   const platform = String(params?.platform || "douyin").toLowerCase()
   const platformLabel = PLATFORM_LABELS[platform] || platform
 
@@ -66,55 +77,57 @@ export default function OfficialDataPlatformPage() {
   const [search, setSearch] = useState("")
   const [sort, setSort] = useState("published_at")
 
-  const [loading, setLoading] = useState(true)
   const [crawling, setCrawling] = useState(false)
   const [feishuSyncing, setFeishuSyncing] = useState<"bitable" | "sheet" | null>(null)
   const [feishuUrl, setFeishuUrl] = useState<string | null>(null)
-  const [overview, setOverview] = useState<OfficialOverviewData | null>(null)
-  const [accounts, setAccounts] = useState<CreatorAccountItem[]>([])
-  const [daily, setDaily] = useState<DailyTelemetryPoint[]>([])
-  const [works, setWorks] = useState<CreatorWorkItem[]>([])
-  const [worksTotal, setWorksTotal] = useState(0)
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    try {
-      const dailyParams = new URLSearchParams({ days: String(days), platform })
-      if (selectedAccountId) dailyParams.set("account_id", selectedAccountId)
+  // These requests read saved records. Only the manual crawler button starts a collection.
+  const autoRefresh = platform === "douyin" || platform === "xiaohongshu"
+  const queryKey = ["official-data-platform", platform]
+  const refreshOptions = {
+    refetchInterval: autoRefresh ? 30_000 : false as const,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: autoRefresh,
+    refetchOnReconnect: autoRefresh,
+  }
+  const platformParams = new URLSearchParams({ platform })
+  const dailyParams = new URLSearchParams({ platform, days: String(days) })
+  const workParams = new URLSearchParams({ platform, sort, limit: "200" })
+  if (selectedAccountId) {
+    dailyParams.set("account_id", selectedAccountId)
+    workParams.set("account_id", selectedAccountId)
+  }
+  const searchQuery = search.trim()
+  if (searchQuery) workParams.set("q", searchQuery)
 
-      const workParams = new URLSearchParams({ platform, sort, limit: "200" })
-      if (selectedAccountId) workParams.set("account_id", selectedAccountId)
-      if (search.trim()) workParams.set("q", search.trim())
-
-      const [ovRes, accRes, dailyRes, worksRes] = await Promise.all([
-        fetch(`/api/v1/official-data/overview?days=${days}&platform=${encodeURIComponent(platform)}`, { cache: "no-store" }),
-        fetch(`/api/v1/official-data/accounts?platform=${encodeURIComponent(platform)}`, { cache: "no-store" }),
-        fetch(`/api/v1/official-data/daily?${dailyParams.toString()}`, { cache: "no-store" }),
-        fetch(`/api/v1/official-data/works?${workParams.toString()}`, { cache: "no-store" }),
-      ])
-
-      const [ovJson, accJson, dailyJson, worksJson] = await Promise.all([
-        ovRes.json().catch(() => null),
-        accRes.json().catch(() => null),
-        dailyRes.json().catch(() => null),
-        worksRes.json().catch(() => null),
-      ])
-
-      if (ovRes.ok && ovJson?.data) setOverview(ovJson.data)
-      if (accRes.ok && Array.isArray(accJson?.data?.items)) setAccounts(accJson.data.items)
-      if (dailyRes.ok && Array.isArray(dailyJson?.data?.items)) setDaily(dailyJson.data.items)
-      if (worksRes.ok && worksJson?.data) {
-        setWorks(Array.isArray(worksJson.data.items) ? worksJson.data.items : [])
-        setWorksTotal(Number(worksJson.data.total || 0))
-      }
-    } finally {
-      setLoading(false)
-    }
-  }, [days, platform, selectedAccountId, search, sort])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  const overviewQuery = useQuery({
+    ...refreshOptions,
+    queryKey: [...queryKey, "overview", days],
+    queryFn: ({ signal }) => readOfficialData<OfficialOverviewData>(`overview?${platformParams}&days=${days}`, { signal }),
+  })
+  const accountsQuery = useQuery({
+    ...refreshOptions,
+    queryKey: [...queryKey, "accounts"],
+    queryFn: ({ signal }) => readOfficialData<{ items: CreatorAccountItem[] }>(`accounts?${platformParams}`, { signal }),
+  })
+  const dailyQuery = useQuery({
+    ...refreshOptions,
+    queryKey: [...queryKey, "daily", days, selectedAccountId],
+    queryFn: ({ signal }) => readOfficialData<{ items: DailyTelemetryPoint[] }>(`daily?${dailyParams}`, { signal }),
+  })
+  const worksQuery = useQuery({
+    ...refreshOptions,
+    queryKey: [...queryKey, "works", selectedAccountId, sort, searchQuery],
+    queryFn: ({ signal }) => readOfficialData<{ items: CreatorWorkItem[]; total: number }>(`works?${workParams}`, { signal }),
+  })
+  const overview = overviewQuery.data
+  const accounts = accountsQuery.data?.items ?? []
+  const daily = dailyQuery.data?.items ?? []
+  const works = worksQuery.data?.items ?? []
+  const worksTotal = worksQuery.data?.total ?? 0
+  const fetching = [overviewQuery, accountsQuery, dailyQuery, worksQuery].some((query) => query.isFetching)
+  const loadFailed = [overviewQuery, accountsQuery, dailyQuery, worksQuery].some((query) => query.isError && !query.data)
+  const refreshLocalData = () => queryClient.invalidateQueries({ queryKey })
 
   const triggerLocalCrawl = async () => {
     setCrawling(true)
@@ -139,7 +152,7 @@ export default function OfficialDataPlatformPage() {
           const result = job.result || {}
           if ((result.success_accounts || 0) > 0) {
             toast({ title: `${platformLabel} 深度数据采集完成`, description: `成功同步 ${result.success_accounts} 个账号` })
-            void loadData()
+            void refreshLocalData()
           } else {
             const errMsg = result.errors?.[0]?.error || result.error || "请检查该平台账号登录态后重试"
             toast({ variant: "destructive", title: `${platformLabel} 本地采集未成功`, description: errMsg })
@@ -154,10 +167,7 @@ export default function OfficialDataPlatformPage() {
     }
   }
 
-  const platSummary = useMemo(
-    () => (overview?.platforms || []).find((p) => p.key === platform) || null,
-    [overview, platform]
-  )
+  const platSummary = overview?.platforms?.find((item) => item.key === platform)
   const cc = overview?.creator_center
 
   const handleExport = (scope: "all" | "works" | "daily", format: "excel" | "csv") => {
@@ -224,11 +234,11 @@ export default function OfficialDataPlatformPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void loadData()}
-              disabled={loading}
+              onClick={() => void refreshLocalData()}
+              disabled={fetching}
               className="h-8 border-border bg-black px-2.5 text-xs hover:border-border hover:bg-accent"
             >
-              <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", loading && "animate-spin")} />
+              <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", fetching && "animate-spin")} />
               刷新
             </Button>
             <DropdownMenu>
@@ -327,6 +337,10 @@ export default function OfficialDataPlatformPage() {
           </div>
         }
       />
+
+      {loadFailed && (
+        <p role="status" className="text-sm text-destructive">部分已采集数据读取失败，可点击「刷新」重试。</p>
+      )}
 
       {/* Account Scope Switcher */}
       {accounts.length > 0 && (
@@ -490,7 +504,7 @@ export default function OfficialDataPlatformPage() {
       <CreatorDailyChart
         platform={platform}
         data={daily}
-        loading={loading}
+        loading={dailyQuery.isPending}
         days={days}
         onDaysChange={setDays}
         onOpenSetup={() => {
@@ -502,7 +516,7 @@ export default function OfficialDataPlatformPage() {
       <CreatorWorksPanel
         works={works}
         total={worksTotal}
-        loading={loading}
+        loading={worksQuery.isPending}
         platform={platform}
         search={search}
         sort={sort}

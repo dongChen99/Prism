@@ -18,6 +18,8 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 import httpx
 from loguru import logger
@@ -78,6 +80,18 @@ def _opt_num(val: Any) -> Optional[int]:
         return int(round(float(str(val).replace(",", "").strip())))
     except ValueError:
         return None
+
+
+def _interaction_count(value: Any) -> Optional[int]:
+    """Only accept exact cumulative totals. A missing count differs from zero."""
+    if isinstance(value, str):
+        digits = value.strip().replace(",", "")
+        if not digits.isascii() or not digits.isdigit() or len(digits) > 19:
+            return None
+        value = int(digits)
+    if type(value) is int and 0 <= value < 2**63:
+        return value
+    return None
 
 
 def _opt_float(val: Any) -> Optional[float]:
@@ -343,7 +357,7 @@ def _check_creator_identity(expected: str, *observed: Any) -> None:
         raise RuntimeError("创作者中心账号与已绑定账号不一致，已停止本次写入，请重新核对绑定。")
 
 
-async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
+async def crawl_douyin_account(account: Dict[str, Any], *, interactions_only: bool = False) -> Dict[str, Any]:
     cookie_data = _read_cookie_for(account)
     cookie_header = _extract_cookie_header(cookie_data, "douyin.com") or _extract_cookie_header(cookie_data)
     if not cookie_header:
@@ -361,7 +375,7 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
     account_name = str(account.get("name") or public_account_id).strip()
     cutoff_sec = 0
     try:
-        if OfficialMediaStore().has_collected_works(
+        if not interactions_only and OfficialMediaStore().has_collected_works(
             platform="douyin", public_account_id=public_account_id, collector_version=_DOUYIN_COLLECTOR_VERSION,
         ):
             cutoff_sec = _six_months_ago_ts()
@@ -372,7 +386,9 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
     works: List[Dict[str, Any]] = []
     day_map: Dict[str, Dict[str, Any]] = {}
 
-    async with httpx.AsyncClient(headers=headers, timeout=25.0, follow_redirects=True) as client:
+    owner_verified = False
+    publication_timezone = timezone(timedelta(hours=8)) if interactions_only else None
+    async with httpx.AsyncClient(headers=headers, timeout=25.0, follow_redirects=not interactions_only) as client:
         # 1. 拉取创作者中心作品列表：不限页，翻到 has_more 为 false 为止
         #    （首次全量；窗口靠下面的 cutoff 提前停，别写死页数上限）
         cursor = 0
@@ -396,11 +412,15 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
             )
             if r.status_code in (401, 403):
                 raise RuntimeError("抖音创作者中心登录态已失效，请在内置电脑或账号管理重新登录")
+            if interactions_only and r.status_code != 200:
+                raise RuntimeError("抖音创作者中心暂未返回作品互动数据")
             try:
                 j = r.json()
             except Exception as exc:
                 raise RuntimeError("抖音创作者中心返回非 JSON（可能需要重新扫码或通过浏览器扩展采集）") from exc
             aweme_list = j.get("aweme_list") or []
+            if interactions_only and (j.get("status_code") not in (None, 0) or "aweme_list" not in j):
+                raise RuntimeError("抖音创作者中心未返回可用的作品列表")
             if not aweme_list:
                 if cursor == 0 and j.get("status_code") not in (None, 0):
                     raise RuntimeError(j.get("status_msg") or "抖音创作者中心未返回作品（请确认登录态）")
@@ -419,8 +439,10 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                     continue
                 seen.add(wid)
                 author = item.get("author") or {}
-                _check_creator_identity(bound_id, author.get("unique_id"), author.get("short_id"),
-                                        author.get("uid"), author.get("sec_uid"))
+                owner_ids = [author.get(k) for k in ("unique_id", "short_id", "uid", "sec_uid")]
+                _check_creator_identity(bound_id, *owner_ids)
+                if interactions_only and bound_id in {str(k).strip() for k in owner_ids if k is not None}:
+                    owner_verified = True
                 if not bound_id and (author.get("unique_id") or author.get("short_id")):
                     public_account_id = str(author.get("unique_id") or author.get("short_id"))
                 if author.get("nickname"):
@@ -430,11 +452,34 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 video_obj = item.get("video") or {}
                 cover_urls = (video_obj.get("cover") or {}).get("url_list") or []
                 cover_url = cover_urls[0] if cover_urls else None
+                private = (item.get("status") or {}).get("private_status") == 1
+                published_at = (
+                    datetime.fromtimestamp(ctime, tz=publication_timezone).isoformat(timespec="seconds")
+                    if ctime else None
+                )
+                work = {
+                    "workId": wid,
+                    "title": str(item.get("desc") or item.get("item_title") or "").strip()[:300],
+                    "workUrl": f"https://www.douyin.com/video/{wid}",
+                    "coverUrl": cover_url,
+                    "publishedAt": published_at,
+                    "publishStatus": "已发布",
+                    "visibility": "仅自己可见" if private else "公开",
+                }
+                if interactions_only:
+                    deleted = (item.get("status") or {}).get("is_delete") in (True, "1")
+                    if not ctime or ctime > datetime.now().timestamp() or deleted:
+                        work["publishStatus"] = None
+                    work["likes"] = _interaction_count(s.get("digg_count"))
+                    work["comments"] = _interaction_count(s.get("comment_count"))
+                    if work["likes"] is not None or work["comments"] is not None:
+                        works.append(work)
+                    continue
+
                 raw_dur = _opt_num(video_obj.get("duration") or item.get("duration"))
                 duration = round(raw_dur / 1000) if raw_dur and raw_dur > 10000 else raw_dur
 
                 extra: Dict[str, Any] = {}
-                private = (item.get("status") or {}).get("private_status") == 1
                 views = _douyin_views(s.get("play_count"), by_work.get(wid, {}).get("view_count"), private, extra)
                 if s.get("avg_play_duration") is not None:
                     extra["avgPlayTimeSec"] = _opt_float(s.get("avg_play_duration"))
@@ -452,14 +497,8 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
 
                 works.append(
                     {
-                        "workId": wid,
-                        "title": str(item.get("desc") or item.get("item_title") or "").strip()[:300],
-                        "workUrl": f"https://www.douyin.com/video/{wid}",
-                        "coverUrl": cover_url,
+                        **work,
                         "duration": duration,
-                        "publishedAt": datetime.fromtimestamp(ctime).isoformat(timespec="seconds") if ctime else None,
-                        "publishStatus": "已发布",
-                        "visibility": "仅自己可见" if private else "公开",
                         "views": views,
                         "likes": _opt_num(s.get("digg_count")),
                         "comments": _opt_num(s.get("comment_count")),
@@ -471,6 +510,13 @@ async def crawl_douyin_account(account: Dict[str, Any]) -> Dict[str, Any]:
             if hit_old or not j.get("has_more") or not j.get("max_cursor") or j.get("max_cursor") == cursor:
                 break
             cursor = j["max_cursor"]
+
+        if interactions_only:
+            if seen and not owner_verified:
+                raise RuntimeError("抖音创作者中心未能核实当前账号")
+            if seen and not works:
+                raise RuntimeError("抖音作品列表未返回点赞或评论计数")
+            return {"works": works}
 
         # 2. 通过 Prism 内嵌浏览器会话捕获 item_analysis/item_performance 与 overview（5秒完播/跳出、2秒跳出、CTR、均播时长）
         if works:
@@ -898,7 +944,7 @@ async def _xhs_expand_analysis(page, reports: Dict[str, Any], total: list[int]) 
             break
 
 
-async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
+async def crawl_xiaohongshu_account(account: Dict[str, Any], *, interactions_only: bool = False) -> Dict[str, Any]:
     """通过 Prism 内嵌浏览器上下文加载账号 Cookie，抓取小红书创作者中心笔记与 30 天日报。"""
     from pathlib import Path  # noqa: PLC0415
     from myUtils.cookie_manager import cookie_manager  # noqa: PLC0415
@@ -919,6 +965,8 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
     works_map: Dict[str, Dict[str, Any]] = {}
     day_map: Dict[str, Dict[str, Any]] = {}
     profiles: list[set[str]] = []
+    profile_ready = asyncio.Event()
+    notes_ready = asyncio.Event()
     home: Dict[str, Any] = {}
     reports: Dict[str, Any] = {}
     report_total: list[int] = []
@@ -938,7 +986,7 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
         )
         page = await ctx.new_page()
 
-        def _ingest_note(note: Dict[str, Any]) -> None:
+        def _ingest_note(note: Dict[str, Any], *, published_tab: bool = False) -> None:
             wid = str(note.get("id") or note.get("note_id") or "").strip()
             if not wid:
                 return
@@ -970,6 +1018,22 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 existing["coverUrl"] = cover
             if published:
                 existing["publishedAt"] = published.isoformat(timespec="seconds")
+            if interactions_only:
+                # The mixed management list also holds unpublished notes.
+                # Only confirmed published rows may introduce a new work.
+                published_tag = published_tab or note.get("tab_status") in ("已发布", "published")
+                now = datetime.now(_XHS_TIMEZONE).replace(tzinfo=None)
+                existing["publishStatus"] = "已发布" if published and published_tag and published <= now else None
+                existing["visibility"] = None
+                for source, metric in (
+                    ("like_count", "likes"), ("likes", "likes"),
+                    ("comment_count", "comments"), ("comments_count", "comments"),
+                ):
+                    value = _interaction_count(note.get(source))
+                    if value is not None:
+                        existing[metric] = value
+                works_map[wid] = existing
+                return
             for src_k, dst_k in (
                 ("read_count", "views"),
                 ("view_count", "views"),
@@ -992,6 +1056,12 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
         async def _on_resp(resp):
             nonlocal public_account_id, account_name, expected_notes
             u = resp.url
+            if interactions_only:
+                source = urlsplit(u)
+                if source.scheme != "https" or source.hostname != "creator.xiaohongshu.com" or source.path not in {
+                    "/api/galaxy/user/info", "/api/galaxy/v2/creator/note/user/posted",
+                }:
+                    return
             try:
                 if "/api/galaxy/user/info" in u:
                     j = await resp.json()
@@ -1000,6 +1070,7 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                         profiles.append({str(data[k]).strip() for k in ("redId", "userId") if data.get(k)})
                         public_account_id = bound_id or str(data.get("redId") or data.get("userId"))
                         account_name = str(data.get("userName") or account_name)
+                        profile_ready.set()
                 elif "/api/galaxy/creator/home/personal_info" in u:
                     j = await resp.json()
                     if j.get("code") == 0 and isinstance(j.get("data"), dict):
@@ -1007,12 +1078,17 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 elif "/api/galaxy/v2/creator/note/user/posted" in u:
                     j = await resp.json()
                     posted = j.get("data") or {}
+                    if interactions_only and (j.get("code") != 0 or not isinstance(posted.get("notes"), list)):
+                        return
+                    published_tab = False
                     for tag in posted.get("tags") or []:
                         if isinstance(tag, dict) and tag.get("checked"):
                             expected_notes = _opt_num(tag.get("notes_count"))
+                            published_tab = tag.get("name") in ("已发布", "已发布笔记", "公开笔记")
                     for n in posted.get("notes") or []:
                         if isinstance(n, dict):
-                            _ingest_note(n)
+                            _ingest_note(n, published_tab=published_tab)
+                    notes_ready.set()
                 elif "/api/galaxy/creator/datacenter/note/analyze/list" in u:
                     j = await resp.json()
                     d = j.get("data") or {}
@@ -1033,15 +1109,18 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 logger.warning("[CreatorCrawler] 小红书部分数据解析失败")
 
         page.on("response", _on_resp)
-        for target_url in (
+        note_manager = "https://creator.xiaohongshu.com/new/note-manager"
+        targets = (note_manager,) if interactions_only else (
             "https://creator.xiaohongshu.com/new/home",
-            "https://creator.xiaohongshu.com/new/note-manager",
+            note_manager,
             "https://creator.xiaohongshu.com/statistics/data-analysis",
             "https://creator.xiaohongshu.com/statistics/account/v2",
-        ):
+        )
+        for target_url in targets:
             try:
                 await page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
-                await asyncio.sleep(3.5)
+                if not interactions_only:
+                    await asyncio.sleep(3.5)
             except Exception:
                 if target_url.endswith("/new/home"):
                     logger.warning("[CreatorCrawler] 小红书首页不可用，跳过本次总粉丝更新")
@@ -1049,7 +1128,12 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
                 raise
             if "/login" in (page.url or "").lower():
                 raise RuntimeError("小红书登录态已失效，请在内置电脑或账号管理重新扫码登录")
-            if target_url.endswith("/note-manager"):
+            if target_url == note_manager:
+                if interactions_only:
+                    try:
+                        await asyncio.wait_for(asyncio.gather(profile_ready.wait(), notes_ready.wait()), timeout=12)
+                    except TimeoutError as exc:
+                        raise RuntimeError("小红书创作者中心未返回可核实的账号和作品列表") from exc
                 await _load_more_xhs_notes(page, works_map, expected_notes)
 
             elif target_url.endswith("/data-analysis"):
@@ -1062,6 +1146,11 @@ async def crawl_xiaohongshu_account(account: Dict[str, Any]) -> Dict[str, Any]:
             raise RuntimeError("小红书创作者中心未能核实当前账号，已停止本次写入")
         for ids in profiles:
             _check_creator_identity(public_account_id, *ids)
+        if interactions_only:
+            sampled = [work for work in works_map.values() if work["likes"] is not None or work["comments"] is not None]
+            if works_map and not sampled:
+                raise RuntimeError("小红书作品列表未返回点赞或评论计数")
+            return {"works": sampled}
         followers = _xhs_followers(home, set.intersection(*profiles))
         depth = _xhs_apply_analysis(works_map, reports)
     finally:
@@ -1405,6 +1494,30 @@ _CRAWLERS = {
 }
 
 _crawler_jobs: Dict[str, Dict[str, Any]] = {}
+_creator_collection_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+
+def creator_collection_lock(platform: str, public_account_id: str) -> asyncio.Lock:
+    """Serialize creator-center collection for a single account on this process."""
+    key = (platform, public_account_id)
+    lock = _creator_collection_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _creator_collection_locks[key] = lock
+    return lock
+
+
+async def collect_work_interactions(platform: str, account: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Read only the cumulative likes and comments from a bound creator's work list."""
+    if not str(account.get("user_id") or "").strip():
+        raise RuntimeError("绑定账号缺少可核实的用户标识，请重新登录")
+    if platform == "douyin":
+        result = await crawl_douyin_account(account, interactions_only=True)
+    elif platform == "xiaohongshu":
+        result = await crawl_xiaohongshu_account(account, interactions_only=True)
+    else:
+        raise ValueError("作品互动采集当前支持抖音和小红书")
+    return result["works"]
 
 
 async def run_local_creator_crawl(
@@ -1436,9 +1549,11 @@ async def run_local_creator_crawl(
     for acc in accounts:
         acc_id = str(acc.get("account_id") or acc.get("id") or "")
         acc_name = str(acc.get("name") or acc_id)
+        owner = str(acc.get("user_id") or acc_id).strip()
         try:
-            payload = await crawl_fn(acc)
-            receipt = store.ingest(payload, sync_to_analytics=True, source_type="local_crawler")
+            async with creator_collection_lock(platform_key, owner):
+                payload = await crawl_fn(acc)
+                receipt = store.ingest(payload, sync_to_analytics=True, source_type="local_crawler")
             results.append({"account_id": acc_id, "account_name": acc_name, "ok": True, "receipt": receipt})
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[CreatorCrawler] {platform_key}/{acc_name} failed: {exc}")

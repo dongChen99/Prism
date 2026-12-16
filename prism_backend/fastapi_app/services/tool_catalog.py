@@ -954,6 +954,18 @@ async def _official_data_history_handler(**kwargs: Any) -> Dict[str, Any]:
     return {"success": True, "data": data}
 
 
+@prism_tool(
+    name="official_data_interaction_sync_status",
+    description="查看抖音、小红书作品点赞和评论的自动采集设置及最近一轮结果。",
+    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+    category="official_data",
+)
+async def official_data_interaction_sync_status() -> Dict[str, Any]:
+    from fastapi_app.services.interaction_sync import get_interaction_schedule
+
+    return {"success": True, "data": get_interaction_schedule().status()}
+
+
 _OFFICIAL_PLATFORM_KEYS = ["douyin_juliang", "xingtu", "xiaohongshu_pgy", "bilibili_huahuo"]
 
 _register(ToolSpec(

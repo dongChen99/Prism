@@ -10,7 +10,7 @@ async def echo(request):
     return PlainTextResponse("test handler")
 
 
-app = Starlette(routes=[Route("/{path:path}", echo, methods=["GET", "POST", "DELETE"])])
+app = Starlette(routes=[Route("/{path:path}", echo, methods=["GET", "POST", "PUT", "DELETE"])])
 client = TestClient(LocalVerification(app), base_url="http://127.0.0.1:7000")
 worker = TestClient(LocalVerification(app, worker=True), base_url="http://127.0.0.1:7001")
 
@@ -22,6 +22,14 @@ def test_local_console_can_read_and_collect():
                  "auth/qrcode/generate", "tool-catalog/preview_note_xiaohongshu"]:
         assert client.post("/api/v1/" + path, headers=origin).status_code == 200
     assert worker.post("/qrcode/generate").status_code == 200
+
+
+def test_local_console_can_set_only_the_interaction_schedule():
+    path = "/api/v1/official-data/interaction-sync/settings"
+    assert client.put(path, headers={"Origin": "http://localhost:3000"}).status_code == 200
+    assert client.put(path, headers={"Origin": "https://example.invalid"}).status_code == 403
+    assert worker.put(path).status_code == 403
+    assert client.put("/api/v1/system/celery-concurrency").status_code == 403
 
 
 def test_local_verification_excludes_submission_and_remote_control():

@@ -342,6 +342,8 @@ async def startup_event():
     start_verification_notification_relay()
     from fastapi_app.services.sentiment_jobs import watch_topics
     app.state.sentiment_watch_task = asyncio.create_task(watch_topics())
+    from fastapi_app.services.interaction_sync import get_interaction_schedule, run_interaction_schedule
+    app.state.interaction_sync_task = asyncio.create_task(run_interaction_schedule(get_interaction_schedule()))
 
 
 
@@ -353,6 +355,10 @@ async def shutdown_event():
     if watch is not None:
         watch.cancel()
         await asyncio.gather(watch, return_exceptions=True)
+    interaction_sync = getattr(app.state, "interaction_sync_task", None)
+    if interaction_sync is not None:
+        interaction_sync.cancel()
+        await asyncio.gather(interaction_sync, return_exceptions=True)
     from fastapi_app.services.feishu_project import stop_verification_notification_relay
     await stop_verification_notification_relay()
     from fastapi_app.services.qr_distribution import get_qr_distribution_service

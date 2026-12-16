@@ -24,7 +24,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -151,6 +151,24 @@ CREATE INDEX IF NOT EXISTS idx_om_works_platform_pub
     ON official_media_works(platform, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_om_works_account
     ON official_media_works(platform, public_account_id);
+
+CREATE TABLE IF NOT EXISTS official_media_work_interactions (
+    id INTEGER PRIMARY KEY,
+    work_row_id INTEGER NOT NULL,
+    observed_at TEXT NOT NULL,
+    last_observed_at TEXT NOT NULL,
+    likes INTEGER,
+    comments INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_om_interactions_work
+    ON official_media_work_interactions(work_row_id, id DESC);
+
+CREATE TRIGGER IF NOT EXISTS delete_om_work_interactions
+AFTER DELETE ON official_media_works
+BEGIN
+    DELETE FROM official_media_work_interactions WHERE work_row_id = OLD.id;
+END;
 
 CREATE TABLE IF NOT EXISTS official_media_daily (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -954,6 +972,233 @@ class OfficialMediaStore:
             "syncedAnalytics": synced_analytics,
             "finishedAt": finished_at,
         }
+
+    def apply_work_interactions(
+        self,
+        platform: str,
+        public_account_id: str,
+        samples: List[Dict[str, Any]],
+        observed_at: str,
+        *,
+        analytics_account_id: Optional[str] = None,
+        account_name: Optional[str] = None,
+    ) -> int:
+        """Atomically patch works and archive the first and changed counts.
+
+        Timing, owner, and counters are independent of full creator syncs.
+        Missing values leave the most recent observed value for that metric intact.
+        """
+        observed = datetime.fromisoformat(observed_at)
+        beijing = timezone(timedelta(hours=8))
+        if observed.tzinfo is not None:
+            observed = observed.astimezone(beijing).replace(tzinfo=None)
+        observed_at = observed.isoformat(sep=" ", timespec="microseconds")
+        owner = str(analytics_account_id or public_account_id)
+        if platform not in SUPPORTED_PLATFORMS or not public_account_id:
+            raise ValueError("无效的作品互动采集账号")
+
+        def count(value: Any) -> Optional[int]:
+            return value if type(value) is int and 0 <= value <= (1 << 63) - 1 else None
+
+        metadata: Dict[str, Dict[str, Any]] = {}
+        counters: Dict[str, Tuple[Optional[int], Optional[int]]] = {}
+        for sample in samples:
+            work_id = str(sample.get("workId") or "").strip()
+            likes, comments = count(sample.get("likes")), count(sample.get("comments"))
+            if not work_id or (likes is None and comments is None):
+                continue
+            prior_likes, prior_comments = counters.get(work_id, (None, None))
+            counters[work_id] = (
+                likes if likes is not None else prior_likes,
+                comments if comments is not None else prior_comments,
+            )
+            if sample.get("publishStatus") == "已发布" and isinstance(sample.get("publishedAt"), str):
+                try:
+                    published = datetime.fromisoformat(sample["publishedAt"])
+                except ValueError:
+                    continue
+                if published.tzinfo is not None:
+                    published = published.astimezone(beijing).replace(tzinfo=None)
+                if published <= observed:
+                    metadata[work_id] = {
+                        **sample,
+                        "publishedAt": published.isoformat(sep=" ", timespec="seconds"),
+                    }
+        if not counters:
+            return 0
+
+        matched = 0
+        with closing(self._connect()) as conn:
+            self.ensure_schema(conn)
+            analytics_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'video_analytics'"
+            ).fetchone()
+            if not analytics_exists and analytics_account_id and metadata:
+                from myUtils.analytics_db import ensure_analytics_schema
+
+                ensure_analytics_schema(self._db_path)
+                analytics_exists = True
+            with conn:
+                # Serialize the comparison and writes so parallel retries cannot duplicate the baseline.
+                conn.execute("BEGIN IMMEDIATE")
+                for work_id, (likes, comments) in counters.items():
+                    work = conn.execute(
+                        """
+                        SELECT id FROM official_media_works
+                        WHERE platform = ? AND public_account_id = ? AND work_id = ?
+                        """,
+                        (platform, public_account_id, work_id),
+                    ).fetchone()
+                    sample = metadata.get(work_id)
+                    work_row_id = work["id"] if work else None
+                    if work_row_id is None and sample and account_name:
+                        work_row_id = self._insert_interaction_work(
+                            conn, platform, public_account_id, account_name, work_id, sample, observed_at,
+                        )
+                    if work_row_id is None:
+                        continue
+                    previous = conn.execute(
+                        """
+                        SELECT id, likes, comments, last_observed_at
+                        FROM official_media_work_interactions
+                        WHERE work_row_id = ? ORDER BY id DESC LIMIT 1
+                        """,
+                        (work_row_id,),
+                    ).fetchone()
+                    if previous and previous["last_observed_at"] > observed_at:
+                        continue
+                    historical_likes = previous["likes"] if likes is None and previous else likes
+                    historical_comments = previous["comments"] if comments is None and previous else comments
+                    if previous and (historical_likes, historical_comments) == (previous["likes"], previous["comments"]):
+                        conn.execute(
+                            "UPDATE official_media_work_interactions SET last_observed_at = ? WHERE id = ?",
+                            (observed_at, previous["id"]),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO official_media_work_interactions
+                                (work_row_id, observed_at, last_observed_at, likes, comments)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (work_row_id, observed_at, observed_at, historical_likes, historical_comments),
+                        )
+                    conn.execute(
+                        """
+                        UPDATE official_media_works
+                        SET likes = COALESCE(:likes, likes), comments = COALESCE(:comments, comments)
+                        WHERE id = :id AND (
+                            (:likes IS NOT NULL AND likes IS NOT :likes) OR
+                            (:comments IS NOT NULL AND comments IS NOT :comments)
+                        )
+                        """,
+                        {"likes": likes, "comments": comments, "id": work_row_id},
+                    )
+                    if analytics_exists:
+                        self._patch_analytics_interactions(
+                            conn, platform, work_id, owner, likes, comments, work_row_id,
+                            observed_at, create=bool(analytics_account_id and sample),
+                        )
+                    matched += 1
+        return matched
+
+    @staticmethod
+    def _insert_interaction_work(
+        conn: sqlite3.Connection,
+        platform: str,
+        public_account_id: str,
+        account_name: str,
+        work_id: str,
+        sample: Dict[str, Any],
+        observed_at: str,
+    ) -> int:
+        conn.execute(
+            """
+            INSERT INTO official_media_accounts
+                (platform, public_account_id, account_name, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(platform, public_account_id) DO NOTHING
+            """,
+            (platform, public_account_id, account_name, observed_at, observed_at),
+        )
+        cursor = conn.execute(
+            """
+            INSERT INTO official_media_works (platform, public_account_id, account_name, work_id,
+                title, work_url, cover_url, published_at, publish_status, visibility, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (platform, public_account_id, account_name, work_id, str(sample.get("title") or "").strip(),
+             sample.get("workUrl"), sample.get("coverUrl"), sample["publishedAt"], "已发布",
+             sample.get("visibility"), observed_at),
+        )
+        return cursor.lastrowid
+
+    @staticmethod
+    def _patch_analytics_interactions(
+        conn: sqlite3.Connection,
+        platform: str,
+        work_id: str,
+        owner: str,
+        likes: Optional[int],
+        comments: Optional[int],
+        work_row_id: int,
+        observed_at: str,
+        *,
+        create: bool,
+    ) -> None:
+        params = {
+            "likes": likes, "comments": comments, "platform": platform, "work_id": work_id,
+            "owner": owner, "work_row_id": work_row_id, "observed_at": observed_at,
+        }
+        conn.execute(
+            """
+            UPDATE video_analytics
+            SET like_count = COALESCE(:likes, like_count),
+                comment_count = COALESCE(:comments, comment_count)
+            WHERE platform = :platform AND video_id = :work_id
+                AND CAST(account_id AS TEXT) = :owner AND (
+                    (:likes IS NOT NULL AND like_count IS NOT :likes) OR
+                    (:comments IS NOT NULL AND comment_count IS NOT :comments)
+                )
+            """,
+            params,
+        )
+        if create:
+            conn.execute(
+                """
+                INSERT INTO video_analytics
+                    (platform, video_id, account_id, video_url, title, thumbnail, publish_date,
+                     collected_at, last_updated, play_count, like_count, comment_count,
+                     collect_count, share_count, raw_data)
+                SELECT w.platform, w.work_id, :owner, w.work_url, w.title, w.cover_url, w.published_at,
+                    :observed_at, :observed_at, w.views, w.likes, w.comments, w.favorites, w.shares,
+                    json_object('publicAccountId', w.public_account_id)
+                FROM official_media_works AS w
+                WHERE w.id = :work_row_id AND NOT EXISTS (
+                    SELECT 1 FROM video_analytics
+                    WHERE platform = :platform AND video_id = :work_id AND account_id = :owner
+                )
+                """,
+                params,
+            )
+
+    def list_work_interactions(
+        self, platform: str, public_account_id: str, work_id: str, *, limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        """Read recent interaction observations for an exact platform, owner and work."""
+        with closing(self._connect()) as conn:
+            self.ensure_schema(conn)
+            rows = conn.execute(
+                """
+                SELECT i.observed_at, i.last_observed_at, i.likes, i.comments
+                FROM official_media_works AS w
+                JOIN official_media_work_interactions AS i ON i.work_row_id = w.id
+                WHERE w.platform = ? AND w.public_account_id = ? AND w.work_id = ?
+                ORDER BY i.id DESC LIMIT ?
+                """,
+                (platform, public_account_id, work_id, max(1, min(limit, 1000))),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def _resolve_prism_account_id(self, platform: str, public_account_id: str, account_name: str) -> str:
         """尽量匹配当前工作区已有账号 ID，避免在 /analytics 中产生重复归属。"""
