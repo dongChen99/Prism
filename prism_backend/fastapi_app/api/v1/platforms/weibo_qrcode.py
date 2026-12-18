@@ -7,7 +7,7 @@
 
     POST   /api/v1/platforms/weibo/qrcode/start          出码 → { qrid, image(data URL), expires_in }
     GET    /api/v1/platforms/weibo/qrcode/poll?qrid=...  pending / scanned / confirmed / expired / failed
-    POST   /api/v1/platforms/weibo/qrcode/finish?qrid=...&redirect=...  换 Cookie、落盘、注册账号
+    POST   /api/v1/platforms/weibo/qrcode/finish?qrid=... 换 Cookie、落盘、注册账号
     DELETE /api/v1/platforms/weibo/qrcode/{qrid}         释放扫码会话
 
 设计要点：
@@ -35,6 +35,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -61,13 +62,22 @@ BASE_HEADERS = {
 QR_IMAGE_URL = "https://login.sina.com.cn/sso/qrcode/image"
 QR_CHECK_URL = "https://login.sina.com.cn/sso/qrcode/check"
 SSO_LOGIN_URL = "https://login.sina.com.cn/sso/login.php"
+_SSO_HOSTS = frozenset({
+    "login.sina.com.cn",
+    "passport.krcom.cn",
+    "passport.weibo.com",
+    "passport.weibo.cn",
+    "weibo.com",
+    "www.weibo.com",
+    "weibo.cn",
+    "m.weibo.cn",
+})
 
 # 二维码默认有效期（秒），微博侧约 5 分钟，这里做本地兜底。
 QR_TTL_SECONDS = 300
 JSONP_CALLBACK = "STK"
 
-# poll 已确认但没有回调地址（微博只回 alt 票据）时给前端的占位值。
-# 早期前端要求 redirect 非空才调 finish；finish 把这个值当作「无地址」忽略。
+# 旧客户端在确认后须看到非空 redirect。真实回调与票据均保留在服务端。
 ALT_SENTINEL = "alt"
 
 # 微博 retcode（实测 50114001 = 未使用；其余按公开实现的通用约定处理，
@@ -106,6 +116,7 @@ class _QrSession:
     message: str = ""
     account: Optional[Dict[str, Any]] = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    finish_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def expired(self) -> bool:
@@ -257,12 +268,6 @@ def _map_check_status(payload: Dict[str, Any]) -> Tuple[str, Optional[str], str,
     msg = str(payload.get("msg") or "")
     data = payload.get("data") or {}
 
-    # 只要返回里带了登录回调地址，无论 retcode 是什么都按「已确认」处理
-    if isinstance(data, dict):
-        early = data.get("url") or data.get("redirect") or data.get("redirect_url") or data.get("crossDomainUrl")
-        if early:
-            return "confirmed", _abs_url(str(early)), msg or "已确认登录", None
-
     if retcode == RETCODE_SUCCESS:
         redirect = ""
         if isinstance(data, dict):
@@ -281,7 +286,7 @@ def _map_check_status(payload: Dict[str, Any]) -> Tuple[str, Optional[str], str,
                     if match:
                         redirect = match.group(1)
         if redirect:
-            return "confirmed", _abs_url(str(redirect)), msg or "已确认登录", None
+            return "confirmed", str(redirect), msg or "已确认登录", None
         if isinstance(data, dict) and data.get("alt"):
             # 实测（2026-11-20 抓包）：确认时 data 只有裸票据 alt="ALT-..."，
             # 不带任何 url 字段。此时按已确认处理，alt 存入会话，
@@ -303,11 +308,51 @@ def _map_check_status(payload: Dict[str, Any]) -> Tuple[str, Optional[str], str,
     return "pending", None, msg or f"等待确认（retcode={retcode}）", None
 
 
+def _trusted_sso_url(url: str) -> str:
+    """Use only official HTTPS authorities for ticket exchange and its redirects."""
+    if url.startswith("//"):
+        url = "https:" + url
+    try:
+        parsed = urlsplit(url)
+        trusted = (
+            parsed.scheme == "https"
+            and parsed.hostname in _SSO_HOSTS
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in (None, 443)
+            and "\\" not in url
+            and not any(char.isspace() or ord(char) < 32 for char in url)
+        )
+    except ValueError:
+        trusted = False
+    if not trusted:
+        raise ValueError("微博登录回调地址不受信任")
+    return url
+
+
+def _follow_sso_url(
+    session: requests.Session,
+    url: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+) -> requests.Response:
+    for _ in range(5):
+        url = _trusted_sso_url(url)
+        response = session.get(url, params=params, timeout=20, allow_redirects=False)
+        if not response.is_redirect:
+            response.raise_for_status()
+            return response
+        # Ticket parameters belong only to the initial request. The next hop
+        # must provide its own destination, which is validated before use.
+        url = urljoin(url, response.headers["Location"])
+        params = None
+    raise ValueError("微博登录回调重定向次数过多")
+
+
 def weibo_exchange_cookies(session: requests.Session, redirect: str) -> None:
     """用扫码确认后的回调地址换取 Cookie（SUB/SUBP 等），全部落在 session 的 CookieJar 上。"""
-    params = {"url": redirect, "_rand": str(random.random())}
-    resp = session.get(SSO_LOGIN_URL, params=params, timeout=20, allow_redirects=True)
-    resp.raise_for_status()
+    params = {"url": _trusted_sso_url(redirect), "_rand": str(random.random())}
+    resp = _follow_sso_url(session, SSO_LOGIN_URL, params=params)
 
     # 返回通常是 JS：location.replace("https://passport.weibo.com/...&_rand=...")
     # 需要再走一次，才能把 .weibo.com/.weibo.cn 的 Cookie 拿全。
@@ -316,10 +361,7 @@ def weibo_exchange_cookies(session: requests.Session, redirect: str) -> None:
         match = re.search(r"url\s*[:=]\s*['\"](https://[^'\"]+)['\"]", resp.text)
     if match:
         follow = match.group(1).replace("\\/", "/")
-        try:
-            session.get(_abs_url(follow), timeout=20, allow_redirects=True)
-        except requests.RequestException as exc:
-            logger.warning("weibo cross-domain follow failed: %s", exc)
+        _follow_sso_url(session, urljoin(resp.url or SSO_LOGIN_URL, follow))
 
 
 def _first_cookie(session: requests.Session, name: str) -> str:
@@ -367,13 +409,12 @@ def weibo_exchange_alt(session: requests.Session, alt: str) -> Dict[str, Any]:
         "savestate": 30,
         "_rand": str(random.random()),
     }
-    resp = session.get(SSO_LOGIN_URL, params=params, timeout=20, allow_redirects=False)
-    resp.raise_for_status()
+    resp = _follow_sso_url(session, SSO_LOGIN_URL, params=params)
 
     payload = _jsonp_unwrap(resp.text)
     info: Dict[str, Any] = {"uid": "", "nick": "", "urls": []}
     if not isinstance(payload, dict):
-        logger.warning("weibo alt exchange: unexpected payload %s", resp.text[:200])
+        logger.warning("weibo alt exchange returned an unexpected payload type")
         return info
 
     info["uid"] = str(payload.get("uid") or "").strip()
@@ -390,22 +431,22 @@ def weibo_exchange_alt(session: requests.Session, alt: str) -> Dict[str, Any]:
     info["urls"] = url_list
 
     if not url_list:
-        logger.warning("weibo alt exchange: no crossDomainUrlList, raw head=%s", resp.text[:200])
+        logger.warning("weibo alt exchange omitted cross-domain destinations")
 
     # 跟随各域地址补齐 .weibo.com/.weibo.cn 的 SUB。
     # 这里必须 catch 宽异常：CookieJar 里已有多域同名 Cookie 时，
     # 某些 requests 版本会在发送阶段抛 CookieConflictError（不是 RequestException）。
     for url in url_list:
         try:
-            session.get(_abs_url(url.replace("\\/", "/")), timeout=20, allow_redirects=True)
-        except Exception as exc:  # noqa: BLE001 - 单域失败不应中断整体登录
-            logger.warning("weibo alt cross-domain follow failed (%s): %s", url[:80], exc)
+            _follow_sso_url(session, url.replace("\\/", "/"))
+        except (requests.RequestException, ValueError):
+            logger.warning("weibo alt cross-domain destination failed validation or could not be reached")
 
     # 预热访问一次 weibo.com 首页，促成 XSRF-TOKEN / 会话 Cookie 完整落入 CookieJar。
     try:
-        session.get("https://weibo.com/", timeout=15, headers=BASE_HEADERS, allow_redirects=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.info("weibo home warmup after alt exchange skipped: %s", exc)
+        _follow_sso_url(session, "https://weibo.com/")
+    except (requests.RequestException, ValueError):
+        logger.info("weibo home warmup after alt exchange skipped")
 
     return info
 
@@ -713,16 +754,17 @@ async def weibo_qrcode_poll(qrid: str = Query(..., min_length=1)) -> WeiboQrPoll
     """查询扫码状态：pending / scanned / confirmed / expired / failed。"""
     session = _get_session(qrid)
 
+    if session.account is not None:
+        return WeiboQrPollResponse(status="confirmed", redirect=ALT_SENTINEL, message="微博账号已绑定")
+    if session.expired:
+        session.status = "expired"
+        return WeiboQrPollResponse(status="expired", message="二维码已过期，请重新获取")
     if session.status == "confirmed" and (session.redirect or session.alt):
         return WeiboQrPollResponse(
             status="confirmed",
-            redirect=session.redirect,
+            redirect=ALT_SENTINEL,
             message=session.message,
         )
-    if session.expired and session.status in ("pending", "scanned"):
-        session.status = "expired"
-        session.message = session.message or "二维码已过期，请重新获取"
-        return WeiboQrPollResponse(status="expired", message=session.message)
 
     try:
         payload = await asyncio.to_thread(weibo_qr_check, session.http, qrid)
@@ -740,14 +782,7 @@ async def weibo_qrcode_poll(qrid: str = Query(..., min_length=1)) -> WeiboQrPoll
 
     return WeiboQrPollResponse(
         status=session.status,
-        # 已确认但微博只回 alt 票据（没有回调地址）时，给前端一个占位标记：
-        # 已部署的旧前端要求 redirect 非空才会调 finish，空字符串会被它当成失败。
-        # finish 认得这个标记并忽略它，真正的换 Cookie 由 session.alt 完成。
-        redirect=(
-            session.redirect
-            if session.redirect
-            else (ALT_SENTINEL if session.status == "confirmed" and session.alt else None)
-        ),
+        redirect=ALT_SENTINEL if session.status == "confirmed" else None,
         message=session.message,
     )
 
@@ -755,33 +790,31 @@ async def weibo_qrcode_poll(qrid: str = Query(..., min_length=1)) -> WeiboQrPoll
 @router.post("/qrcode/finish")
 async def weibo_qrcode_finish(
     qrid: str = Query(..., min_length=1),
-    redirect: Optional[str] = Query(default=None, description="poll 返回的登录回调地址；省略时用会话里缓存的"),
 ) -> Dict[str, Any]:
-    """用回调地址换取 Cookie，落盘 cookies 并注册微博账号。"""
+    """使用已扫码确认的服务端会话完成微博账号绑定。"""
     session = _get_session(qrid)
+    async with session.finish_lock:
+        if _get_session(qrid) is not session:
+            raise HTTPException(status_code=404, detail="二维码会话已结束，请重新获取二维码")
+        if session.account is not None:
+            return {"success": True, "account": session.account, "message": "账号已绑定"}
+        if session.expired:
+            raise HTTPException(status_code=410, detail="二维码已过期，请重新获取")
+        if session.status != "confirmed" or not (session.redirect or session.alt):
+            raise HTTPException(status_code=409, detail="请先在手机微博确认登录")
+        return await _finish_confirmed_session(session)
 
-    if session.account:
-        return {"success": True, "account": session.account, "message": "账号已绑定"}
 
-    target = (redirect or session.redirect or "").strip()
-    # 旧前端把占位标记当 redirect 传回来；它不是真实地址，忽略掉走 alt 分支。
-    if target == ALT_SENTINEL or not target.lower().startswith(("http://", "https://")):
-        target = ""
-    alt = (session.alt or "").strip()
-
+async def _finish_confirmed_session(session: _QrSession) -> Dict[str, Any]:
     exchange: Dict[str, Any] = {}
-    if target:
-        try:
+    try:
+        if session.redirect:
+            target = _trusted_sso_url(session.redirect)
             await asyncio.to_thread(weibo_exchange_cookies, session.http, target)
-        except Exception as exc:  # noqa: BLE001 - 多域同名 Cookie 会抛 CookieConflictError
-            raise HTTPException(status_code=502, detail=f"微博 Cookie 换取失败：{exc}") from exc
-    elif alt:
-        # 实测主流路径：确认回包只有 alt 票据，没有回调地址，用 alt 换 crossDomainUrlList。
-        # 该接口同时直接返回 uid / nick，优先用它们，避免再走易被风控的 getUserInfo。
-        try:
-            exchange = await asyncio.to_thread(weibo_exchange_alt, session.http, alt)
-        except Exception as exc:  # noqa: BLE001 - 同上
-            raise HTTPException(status_code=502, detail=f"微博 Cookie 换取失败（alt）：{exc}") from exc
+        elif session.alt:
+            exchange = await asyncio.to_thread(weibo_exchange_alt, session.http, session.alt)
+    except (requests.RequestException, requests.cookies.CookieConflictError, ValueError):
+        raise HTTPException(status_code=502, detail="微博登录回调失败，请重新获取二维码") from None
 
     cookies = _serialize_cookies(session.http)
     if not cookies:
@@ -822,7 +855,8 @@ async def weibo_qrcode_finish(
 
     with session.lock:
         session.status = "confirmed"
-        session.redirect = target
+        session.redirect = None
+        session.alt = None
         session.account = account
         session.message = "微博账号已绑定"
 

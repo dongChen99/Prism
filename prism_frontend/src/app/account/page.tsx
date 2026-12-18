@@ -78,6 +78,9 @@ const platformLabelMap: Record<PlatformKey, string> = {
   weibo: "微博",
 }
 
+const CHANNELS_QR_WAIT_MS = 50_000
+const CHANNELS_QR_RETRY_MESSAGE = "微信视频号暂未显示登录二维码，请重新获取。"
+
 function describeApiError(value: unknown): string {
   if (typeof value === "string" && value.trim()) return value
   if (value && typeof value === "object") {
@@ -247,6 +250,7 @@ function AccountPageContent() {
   const isQrPlatform = formState.platform !== "tiktok" && formState.platform !== "youtube" && formState.platform !== "twitter" && formState.platform !== "weibo"
   const [bindingStatus, setBindingStatus] = useState<"idle" | "pending" | "code" | "logging_in" | "browser" | "success" | "error">("idle")
   const [qrImage, setQrImage] = useState<string | null>(null)
+  const [loginStartError, setLoginStartError] = useState<string | null>(null)
   // 风控/人工验证提示（扫码轮询返回 risk_control 时展示；验证完成后清空）
   const [riskNotice, setRiskNotice] = useState<string | null>(null)
   const [smsVerification, setSmsVerification] = useState<{ stage: "choose" | "code" | "secondary" | "account_selection" | "platform_verification"; accounts?: { account_id: string; name: string; avatar: string }[]; phone: string; resend_after: number; error: string } | null>(null)
@@ -315,7 +319,9 @@ function AccountPageContent() {
   const keywordInputRef = useRef<HTMLInputElement | null>(null)
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const loginAttemptRef = useRef(0)
   const activeSessionRef = useRef<string | null>(null)
+  const nativeBrowserSessionRef = useRef(false)
   const loginAccountIdRef = useRef<string | null>(null)
   const selectedLoginAccountRef = useRef<{ account_id: string; name: string; avatar: string } | null>(null)
   const smsLoginStartedRef = useRef<number | null>(null)
@@ -333,6 +339,7 @@ function AccountPageContent() {
     }
     if (!preserveSession) {
       activeSessionRef.current = null
+      nativeBrowserSessionRef.current = false
       smsActionRef.current = null
       smsRevisionRef.current++
       setSmsBusy(false)
@@ -394,21 +401,27 @@ function AccountPageContent() {
     }
   }
 
-  // 取消二维码登录：停止轮询，并通知后端注销登录会话（停止 Worker 端的浏览器进程）
-  const cancelBinding = useCallback(async () => {
-    const sid = activeSessionRef.current
-    stopPolling() // 注意：会清空 activeSessionRef，所以先取 sid
-    if (sid) {
-      try {
-        await fetch(`${backendBaseUrl}/api/v1/auth/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" })
-      } catch (err) {
-        console.error("Cancel login session failed", err)
-      }
+  const closeLoginSession = useCallback(async (sessionId: string, nativeBrowser = false) => {
+    const route = nativeBrowser ? "login/browser/cancel" : "sessions"
+    try {
+      await fetch(`${backendBaseUrl}/api/v1/auth/${route}/${encodeURIComponent(sessionId)}`, { method: "DELETE" })
+    } catch {
+      console.warn("Could not close the login session")
     }
+  }, [])
+
+  // Let an in-flight request finish so a session returned after cancellation can be closed.
+  const cancelBinding = useCallback(async () => {
+    loginAttemptRef.current++
+    const sessionId = activeSessionRef.current
+    const nativeBrowser = nativeBrowserSessionRef.current
+    stopPolling()
     setBindingStatus("idle")
     setQrImage(null)
     setRiskNotice(null)
-  }, [stopPolling])
+    setLoginStartError(null)
+    if (sessionId) await closeLoginSession(sessionId, nativeBrowser)
+  }, [closeLoginSession, stopPolling])
 
 
   useEffect(() => {
@@ -508,6 +521,7 @@ function AccountPageContent() {
     setFormState({ id: undefined, name: "", platform: "kuaishou", userId: undefined, editTarget: "name", note: "" })
     setBindAccountId(`account_${Date.now()}`)
     setBindingStatus("idle")
+    setLoginStartError(null)
     setQrImage(null)
     setRiskNotice(null)
     setYoutubeChannelInput("")
@@ -539,10 +553,13 @@ function AccountPageContent() {
       const sessionId = activeSessionRef.current
       stopPolling(true)
       setBindingStatus("pending")
-      await startApiLogin(loginAccountIdRef.current, sessionId)
+      await startApiLogin(loginAccountIdRef.current, ++loginAttemptRef.current, sessionId)
       return
     }
-    await cancelBinding()
+    const closing = cancelBinding()
+    const attempt = ++loginAttemptRef.current
+    await closing
+    if (loginAttemptRef.current !== attempt) return
     if (formState.platform === "twitter") return  // 推特走专用绑定面板（TwitterBindPanel）
     if (formState.platform === "weibo") {
       if (weiboLoginMode === "browser") {
@@ -559,55 +576,19 @@ function AccountPageContent() {
     }
     if (formState.platform === "tiktok" || formState.platform === "youtube") {
       setBindingStatus("pending")
-      await startApiLogin(formState.name || bindAccountId)
+      await startApiLogin(formState.name || bindAccountId, attempt)
       return
     }
     setBindingStatus("pending")
     setQrImage(null)
     setRiskNotice(null)
 
-    const currentLoginId = formState.name || bindAccountId
-
-    if (loginMode === "sms" && supportsSmsLogin) {
-      await startApiLogin(currentLoginId)
-      return
-    }
-
-    try {
-      // Step 1: 查询最佳登录方式
-      const platformMap: Record<PlatformKey, string> = {
-        all: "douyin",
-        kuaishou: "kuaishou",
-        douyin: "douyin",
-        channels: "tencent",
-        xiaohongshu: "xiaohongshu",
-        bilibili: "bilibili",
-        tiktok: "tiktok",
-        youtube: "youtube",
-        twitter: "twitter",
-        weibo: "weibo",
-      }
-
-      const platform = platformMap[formState.platform]
-      const unifiedUrl = `${backendBaseUrl}/api/v1/auth/login/unified?platform=${platform}&account_id=${encodeURIComponent(currentLoginId)}`
-
-      const unifiedRes = await fetch(unifiedUrl)
-      const unifiedData = await unifiedRes.json()
-
-      await startApiLogin(currentLoginId)
-    } catch (error) {
-      console.error('Login initialization failed:', error)
-      setBindingStatus("error")
-      toast({
-        variant: "destructive",
-        title: "登录初始化失败",
-        description: "二维码获取失败，请重试或联系管理员",
-      })
-    }
+    await startApiLogin(formState.name || bindAccountId, attempt)
   }
 
   // 微博/TikTok/YouTube 浏览器登录：start 打开本机浏览器等待手动登录；import-chrome 导入本机 Chrome 已登录 Cookie
   const startBrowserLogin = async (mode: "browser" | "import-chrome" = "browser") => {
+    const attempt = ++loginAttemptRef.current
     const loginId = formState.name || `account_${Date.now()}`
     const browserPlatforms: PlatformKey[] = ["tiktok", "youtube", "weibo"]
     const platform = browserPlatforms.includes(formState.platform) ? formState.platform : "tiktok"
@@ -628,6 +609,12 @@ function AccountPageContent() {
       } catch (err) {
         console.error("Failed to parse browser login response", err, rawText)
       }
+      if (loginAttemptRef.current !== attempt) {
+        if (res.ok && data?.success && typeof data.login_id === "string") {
+          void closeLoginSession(data.login_id, true)
+        }
+        return
+      }
       if (!res.ok || !data?.success || !data?.login_id) {
         throw new Error(describeApiError(
           data?.detail || data?.error || data?.message || rawText || `Status ${res.status}`
@@ -640,6 +627,7 @@ function AccountPageContent() {
 
       stopPolling()
       activeSessionRef.current = sessionId
+      nativeBrowserSessionRef.current = true
       pollIntervalRef.current = setInterval(async () => {
         try {
           if (activeSessionRef.current !== sessionId) return
@@ -688,6 +676,7 @@ function AccountPageContent() {
         }
       }, 2500)
     } catch (error) {
+      if (loginAttemptRef.current !== attempt) return
       console.error("Browser login start error:", error)
       setBindingStatus("error")
       toast({
@@ -903,6 +892,7 @@ function AccountPageContent() {
       } catch { sessionStorage.removeItem("prism-active-login") }
     }
     return () => {
+      loginAttemptRef.current++
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
       if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current)
       pollIntervalRef.current = null
@@ -912,11 +902,26 @@ function AccountPageContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const startApiLogin = async (loginId: string, refreshSessionId?: string) => {
+  const startApiLogin = async (loginId: string, attempt: number, refreshSessionId?: string) => {
     loginAccountIdRef.current = loginId
     selectedLoginAccountRef.current = null
     identityStageSeenRef.current = false
     setPlatformVerificationOpen(false)
+    setLoginStartError(null)
+    const isChannelsLogin = formState.platform === "channels"
+    const showChannelsError = (message: string) => {
+      if (refreshSessionId) {
+        stopPolling()
+        void closeLoginSession(refreshSessionId)
+      }
+      setLoginStartError(message)
+      setBindingStatus("error")
+    }
+    const deadline = isChannelsLogin ? setTimeout(() => {
+      if (loginAttemptRef.current !== attempt) return
+      loginAttemptRef.current++
+      showChannelsError("等待微信视频号二维码超时，请重新获取。")
+    }, CHANNELS_QR_WAIT_MS) : null
     try {
       // Step 1: 生成二维码
       const platformMap: Record<PlatformKey, string> = {
@@ -947,13 +952,27 @@ function AccountPageContent() {
         rawText = await qrRes.text()
         qrData = rawText ? JSON.parse(rawText) : null
       } catch (err) {
-        console.error("Failed to parse QR response", err, rawText)
+        console.error("Could not read the login response", err instanceof Error ? err.name : "")
+      }
+
+      if (loginAttemptRef.current !== attempt) {
+        if (typeof qrData?.qr_id === "string" && qrData.qr_id !== activeSessionRef.current) {
+          void closeLoginSession(qrData.qr_id)
+        }
+        return
       }
 
       if (!qrRes.ok || !qrData?.success) {
         throw new Error(describeApiError(
           qrData?.detail || qrData?.error || qrData?.message || rawText || `Status ${qrRes.status}`
         ))
+      }
+      if (isChannelsLogin && (typeof qrData.qr_id !== "string" || !qrData.qr_id || typeof qrData.qr_image !== "string" || !qrData.qr_image)) {
+        if (typeof qrData.qr_id === "string" && qrData.qr_id && qrData.qr_id !== refreshSessionId) {
+          void closeLoginSession(qrData.qr_id)
+        }
+        showChannelsError(CHANNELS_QR_RETRY_MESSAGE)
+        return
       }
 
       // Step 2: 显示二维码
@@ -963,13 +982,19 @@ function AccountPageContent() {
       resumeLoginPolling(qrData.qr_id, qrData.verification ?? null)
 
     } catch (error) {
-      console.error('API login error:', error)
+      if (loginAttemptRef.current !== attempt) return
+      if (isChannelsLogin) {
+        showChannelsError(CHANNELS_QR_RETRY_MESSAGE)
+        return
+      }
       setBindingStatus("error")
       toast({
         variant: "destructive",
         title: "登录失败",
         description: error instanceof Error ? error.message : "请重试或联系管理员",
       })
+    } finally {
+      if (deadline !== null) clearTimeout(deadline)
     }
   }
 
@@ -1463,7 +1488,7 @@ function AccountPageContent() {
               onOpenChange={(open) => {
                 setDialogOpen(open)
                 if (!open) setAddingWechatMp(false)
-                if (open && !formState.id && !activeSessionRef.current) {
+                if (open && !formState.id && !activeSessionRef.current && bindingStatus !== "pending") {
                   // 新绑定：给本次弹窗会话生成稳定 account_id（短信/Cookie 导入复用）
                   setBindAccountId(`account_${Date.now()}`)
                 }
@@ -1745,10 +1770,9 @@ function AccountPageContent() {
                           </div>
                         )}
                         {bindingStatus === "pending" && (
-                          <div className="flex flex-col items-center gap-2 text-sm text-foreground/70 w-full px-8">
-                            <Loader2 className="h-6 w-6 animate-spin text-foreground" />
-                            <span>{loginMode === "sms" && supportsSmsLogin ? "正在准备验证码登录…" : usesQrFlow ? "正在初始化二维码..." : "正在启动浏览器 / 检测登录态..."}</span>
-                            <Progress value={33} className="w-full h-1 mt-2" />
+                          <div role="status" className="flex flex-col items-center gap-2 text-sm text-foreground/70 w-full px-8">
+                            <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-foreground" />
+                            <span>{isSmsLogin ? "正在准备验证码登录…" : formState.platform === "channels" ? "正在加载微信视频号二维码…" : usesQrFlow ? "正在获取二维码…" : "正在启动浏览器并检测登录状态…"}</span>
                           </div>
                         )}
                         {bindingStatus === "code" && isWeiboQrLogin && !activeSessionRef.current && (
@@ -1882,7 +1906,7 @@ function AccountPageContent() {
                         )}
                         {bindingStatus === "error" && (
                           <div className="flex flex-col items-center gap-2 rounded-2xl border border-border bg-black p-3 text-sm text-white">
-                            <span>{isSmsLogin ? "短信登录中断，请重新开始短信登录" : usesQrFlow ? "连接出错，请重新获取二维码" : "连接出错，请重新开始浏览器登录"}</span>
+                            <span role="alert">{loginStartError ?? (isSmsLogin ? "短信登录中断，请重新开始短信登录" : usesQrFlow ? "连接出错，请重新获取二维码" : "连接出错，请重新开始浏览器登录")}</span>
                             <Button size="sm" variant="ghost" className="rounded-xl bg-black" disabled={isSmsLogin && !isSmsPhoneValid} onClick={startBinding}>
                               {isSmsLogin ? "重新开始短信登录" : usesQrFlow ? "重新获取" : "重新开始"}
                             </Button>
@@ -1897,7 +1921,7 @@ function AccountPageContent() {
                   <Button variant="ghost" className="rounded-2xl border border-border/70 bg-black" onClick={() => { cancelBinding(); setAddingWechatMp(false); setDialogOpen(false) }}>
                     取消
                   </Button>
-                  {(!addingWechatMp || !!formState.id) && <Button className="rounded-2xl" disabled={bindingStatus === "logging_in"} onClick={handleSaveAccount}>
+                  {(!addingWechatMp || !!formState.id) && <Button className="rounded-2xl" disabled={bindingStatus === "pending" || bindingStatus === "logging_in"} onClick={handleSaveAccount}>
                     {formState.id ? "保存修改" : bindingStatus === "success" ? "完成绑定" : "下一步"}
                   </Button>}
                 </DialogFooter>

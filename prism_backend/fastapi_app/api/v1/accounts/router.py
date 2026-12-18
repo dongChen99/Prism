@@ -219,13 +219,27 @@ async def resolve_youtube_channel(payload: dict = Body(...)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _twitter_app_name(payload: dict, *, required: bool = False) -> str | None:
+    raw = payload.get("app")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        if required:
+            raise HTTPException(status_code=400, detail="请填写 xurl 应用名称")
+        return None
+    if not isinstance(raw, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", raw.strip()):
+        raise HTTPException(
+            status_code=400,
+            detail="xurl 应用名称须以字母或数字开头，仅可包含字母、数字、点、下划线或连字符",
+        )
+    return raw.strip()
+
+
 @router.post("/twitter/whoami", response_model=Response[dict], summary="查询本机 xurl 默认账号信息")
 async def twitter_whoami(payload: dict = Body(default={})):
     """用 xurl 当前默认账号 / 指定 app 查询推特账号 handle，用于前端预填。"""
+    app = _twitter_app_name(payload)
     try:
         from platforms.twitter import xurl_client
 
-        app = str((payload or {}).get("app") or "").strip() or None
         if not xurl_client.xurl_available():
             return Response(success=False, data={"ok": False, "reason": "未找到 xurl 命令，请先安装并完成 xurl auth"})
         await xurl_client.auth_status()
@@ -243,12 +257,9 @@ async def twitter_login(payload: dict = Body(...)):
     本接口**不接收任何密钥**；浏览器授权完成后 token 自动写入 ~/.xurl，
     前端可轮询 `/twitter/whoami`（带同一 app）确认就绪后再绑定。
     """
+    app = _twitter_app_name(payload, required=True)
     try:
         from platforms.twitter import xurl_client
-
-        app = str((payload or {}).get("app") or "").strip() or None
-        if not app:
-            raise BadRequestException("app 必填（xurl app 名）")
 
         if not xurl_client.xurl_available():
             raise BadRequestException("未找到 xurl 命令，请先安装并完成 `xurl auth apps add`")
@@ -269,12 +280,9 @@ async def bind_twitter_account(payload: dict = Body(...)):
     前置条件：用户已在运行后端的主机上用 `xurl auth oauth2 --app <app>` 完成一次登录。
     这里只是校验并入库（cookie_file 记为 xurl app 名，发布时直接用 xurl CLI）。
     """
+    app = _twitter_app_name(payload, required=True)
     try:
         from platforms.twitter import xurl_client
-
-        app = str((payload or {}).get("app") or "").strip() or None
-        if not app:
-            raise BadRequestException("app 必填（xurl app 名）")
 
         if not xurl_client.xurl_available():
             raise BadRequestException("未找到 xurl 命令，请先安装并完成 xurl auth")

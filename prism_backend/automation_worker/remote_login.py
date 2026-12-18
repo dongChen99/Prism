@@ -53,9 +53,12 @@ def login_page(session, sid):
         raise HTTPException(410, '登录会话已过期')
     adapter = session.get('adapter')
     page = session.get('page') if session.get('type') == 'creator_center' else getattr(adapter, 'page', None)
-    if page is None and session.get('platform') in ('douyin', 'kuaishou', 'xiaohongshu', 'tencent'):
+    platform = session.get('platform')
+    if platform == 'channels':
+        platform = 'tencent'
+    if page is None and platform in ('douyin', 'kuaishou', 'xiaohongshu', 'tencent'):
         from app_new import session_manager
-        manager = getattr(session_manager, session['platform'] + '_session_manager')
+        manager = getattr(session_manager, platform + '_session_manager')
         page = (manager.get_session(sid) or {}).get('page')
     if page is None or page.is_closed():
         raise HTTPException(409, '当前登录会话没有可操作的浏览器')
@@ -219,6 +222,18 @@ async def refresh_qrcode(session, sid):
     session['created_at'] = asyncio.get_running_loop().time()
     try:
         page = login_page(session, sid)
+        if session.get('platform') in ('tencent', 'channels'):
+            from app_new.platforms.tencent import load_channels_login_qr
+
+            try:
+                async with asyncio.timeout(36):
+                    image = await load_channels_login_qr(page)
+            except TimeoutError as exc:
+                raise HTTPException(504, '等待微信显示二维码超时，请重新获取。') from exc
+            qr = QRCodeData(session_id=sid, qr_url=page.url, qr_image=image, expires_in=300)
+            session['qr_data'] = qr
+            session['expires_in'] = 3600
+            return {'session_id': sid, 'qr_url': qr.qr_url, 'qr_image': image, 'expires_in': 300}
         await page.reload(wait_until='domcontentloaded', timeout=20000)
         # 抖音先走宽匹配（旧选择器在该平台等不到码）；命中就不必截图元素。
         if session.get('platform') == 'douyin':

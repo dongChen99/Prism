@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app_new.platforms.wechat_mp import LoginStatus, WechatMPAdapter, account_type_label
+from app_new.platforms.wechat_mp import (
+    LoginStatus, WechatMPAdapter, _QR_SELECTOR, _capture_visible_qr, account_type_label,
+)
 from automation_worker.worker import _platform_login_state_for_url
 from fastapi_app.api.v1.platforms import weibo_qrcode
 from myUtils import fast_cookie_validator as fcv
@@ -27,6 +29,32 @@ class _FakeResp:
         if self._json is None:
             raise ValueError("not json")
         return self._json
+
+
+class WechatMpQrStartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_switches_official_scan_tab_and_waits_for_decoded_image(self):
+        fixture_png = "data:image/png;base64," + 800 * "a"
+        qr = SimpleNamespace(
+            is_visible=AsyncMock(side_effect=[False, True, True]),
+            evaluate=AsyncMock(side_effect=["", fixture_png]),
+        )
+        scan = SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
+        links = MagicMock()
+        links.filter.return_value.first = scan
+        page = SimpleNamespace(
+            url="https://mp.weixin.qq.com/",
+            locator=MagicMock(side_effect=lambda selector: SimpleNamespace(first=qr) if selector == _QR_SELECTOR else links),
+        )
+
+        self.assertEqual(await _capture_visible_qr(page), fixture_png)
+        scan.click.assert_awaited_once_with(timeout=2500)
+        self.assertEqual(qr.evaluate.await_count, 2)
+
+    async def test_rejects_an_unexpected_login_origin_before_reading_images(self):
+        page = SimpleNamespace(url="https://example.invalid/", locator=MagicMock())
+        with self.assertRaisesRegex(ValueError, "Unexpected login origin"):
+            await _capture_visible_qr(page)
+        page.locator.assert_not_called()
 
 
 class WechatMpAndWeiboFixTests(unittest.TestCase):

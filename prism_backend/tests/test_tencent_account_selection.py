@@ -2,10 +2,13 @@ import asyncio
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app_new.platforms.tencent import BrowserTimeoutError, TencentAdapter, _capture_qr_png
+from app_new.platforms.tencent import (
+    BrowserTimeoutError, TencentAdapter, _capture_qr_png, _login_engine, _scan_mode_url, _wait_for_login_qr,
+)
 from app_new.platforms.base import LoginStatus, UserInfo
 
 
@@ -88,6 +91,83 @@ class ChannelsSelectionTests(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.wait_for(adapter._extract_user_info(page, [{"name": "wxuin", "value": "123"}]), 1)
         self.assertFalse(result.user_id)
         page.wait_for_selector.assert_not_awaited()
+
+
+class ChannelsQrLoadingTests(unittest.IsolatedAsyncioTestCase):
+    def test_scan_mode_keeps_oauth_parameters_and_only_updates_the_official_widget(self):
+        official = "https://open.weixin.qq.com/connect/qrconnect?state=a%2Bb&redirect_uri=https%3A%2F%2Fexample.invalid"
+        self.assertEqual(_scan_mode_url(official), official + "&fast_login=0")
+        self.assertEqual(_scan_mode_url(official + "&fast_login=1"), official + "&fast_login=0")
+        for url in (
+            "https://example.invalid/connect/qrconnect?fast_login=1",
+            "https://open.weixin.qq.com/connect/related?fast_login=1",
+            "http://open.weixin.qq.com/connect/qrconnect?fast_login=1",
+        ):
+            self.assertEqual(_scan_mode_url(url), url)
+
+    async def test_uses_available_project_firefox_on_macos(self):
+        with (
+            patch("app_new.platforms.tencent.sys.platform", "darwin"),
+            patch("app_new.platforms.tencent.project_browsers.default_executable", return_value={"kind": "firefox"}),
+        ):
+            self.assertEqual(_login_engine(), "firefox")
+        with (
+            patch("app_new.platforms.tencent.sys.platform", "darwin"),
+            patch("app_new.platforms.tencent.project_browsers.default_executable", return_value=None),
+        ):
+            self.assertEqual(_login_engine(), "chromium")
+
+    async def test_retries_visible_wechat_error_then_shows_a_loaded_image(self):
+        retry = AsyncMock()
+        retry.is_visible.return_value = True
+        page = SimpleNamespace(get_by_text=lambda *a, **kw: SimpleNamespace(first=retry))
+        image = object()
+        with (
+            patch("app_new.platforms.tencent._QR_INITIAL_GRACE_SECONDS", 0),
+            patch("app_new.platforms.tencent._QR_POLL_SECONDS", 0),
+            patch("app_new.platforms.tencent._visible_login_qr", AsyncMock(side_effect=[None, image])),
+        ):
+            self.assertIs(await _wait_for_login_qr(page), image)
+        retry.click.assert_awaited_once()
+
+    async def test_limit_retries_when_official_login_keeps_failing(self):
+        retry = AsyncMock()
+        retry.is_visible.return_value = True
+        page = SimpleNamespace(get_by_text=lambda *a, **kw: SimpleNamespace(first=retry))
+        with (
+            patch("app_new.platforms.tencent._QR_INITIAL_GRACE_SECONDS", 0),
+            patch("app_new.platforms.tencent._QR_RETRY_DELAY_SECONDS", 0),
+            patch("app_new.platforms.tencent._QR_POLL_SECONDS", 0),
+            patch("app_new.platforms.tencent._visible_login_qr", AsyncMock(return_value=None)),
+            self.assertRaisesRegex(RuntimeError, "加载失败"),
+        ):
+            await _wait_for_login_qr(page)
+        self.assertEqual(retry.click.await_count, 2)
+
+    async def test_timeout_closes_browser_and_driver_without_registering_login(self):
+        page = AsyncMock()
+        page.goto.return_value = None
+        context = AsyncMock()
+        context.new_page.return_value = page
+        driver = SimpleNamespace(stop=AsyncMock())
+        browser = SimpleNamespace(close=AsyncMock())
+
+        async def no_image(_page):
+            await asyncio.sleep(60)
+
+        with (
+            patch("app_new.platforms.tencent._QR_TIMEOUT_SECONDS", 0.03),
+            patch("app_new.platforms.tencent.async_playwright", return_value=SimpleNamespace(start=AsyncMock(return_value=driver))),
+            patch("app_new.platforms.tencent.create_context_with_policy", AsyncMock(return_value=(browser, context, None, {}))),
+            patch("app_new.platforms.tencent._login_engine", return_value="firefox"),
+            patch("app_new.platforms.tencent._wait_for_login_qr", side_effect=no_image),
+            patch("app_new.platforms.tencent.tencent_session_manager.create_session") as create,
+            self.assertRaisesRegex(RuntimeError, "等待微信显示二维码超时"),
+        ):
+            await TencentAdapter().get_qrcode()
+        create.assert_not_called()
+        browser.close.assert_awaited_once()
+        driver.stop.assert_awaited_once()
 
 
 if __name__ == '__main__':

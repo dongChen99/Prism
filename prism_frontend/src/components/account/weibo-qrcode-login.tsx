@@ -8,8 +8,8 @@
  *   1) POST /api/v1/platforms/weibo/qrcode/start  {account_id, name?, note?}
  *        → { success, qrid, image, expires_in }
  *   2) GET  /api/v1/platforms/weibo/qrcode/poll?qrid=...
- *        → { success, status: pending|scanned|confirmed|expired|failed, redirect?, message? }
- *   3) 确认后 POST /api/v1/platforms/weibo/qrcode/finish?qrid=...&redirect=...
+ *        → { success, status: pending|scanned|confirmed|expired|failed, message? }
+ *   3) 确认后 POST /api/v1/platforms/weibo/qrcode/finish?qrid=...
  *        → 后端换取 Cookie 并注册账号，返回 { success, account }
  *
  * 「浏览器登录」「从本机 Chrome 导入」仍由账号页原有逻辑处理，本组件不接管。
@@ -35,7 +35,6 @@ interface WeiboQrStartResponse {
 interface WeiboQrPollResponse {
   success?: boolean
   status?: WeiboQrStatus
-  redirect?: string
   message?: string
   detail?: string
 }
@@ -133,15 +132,12 @@ export function WeiboQrcodeLogin({ accountId, name, note, onBound }: Props) {
   }, [start])
 
   const finish = useCallback(
-    // redirect 可以省略：实测确认回包只有 alt 票据，回调地址由后端用 alt 换，
-    // 此时 poll 返回的 redirect 为空，仍应继续走 finish 入库。
-    async (redirect?: string) => {
+    async () => {
       if (finished.current) return
       finished.current = true
       setStatus("confirmed")
       try {
         const params = new URLSearchParams({ qrid })
-        if (redirect) params.set("redirect", redirect)
         const response = await fetch(`${backendBaseUrl}/api/v1/platforms/weibo/qrcode/finish?${params.toString()}`, {
           method: "POST",
         })
@@ -182,8 +178,7 @@ export function WeiboQrcodeLogin({ accountId, name, note, onBound }: Props) {
         const next: WeiboQrStatus = payload?.status || "pending"
         if (payload?.message) setMessage(payload.message)
         if (next === "confirmed") {
-          // 回调地址可能为空（微博只回 alt 票据，由后端兑换），照样触发入库。
-          await finish(payload?.redirect || undefined)
+          await finish()
           return
         }
         setStatus(next)

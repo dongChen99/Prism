@@ -10,11 +10,13 @@ import json
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -249,7 +251,7 @@ class WeiboQrRoutesTest(unittest.TestCase):
             polled = self.client.get("/api/v1/platforms/weibo/qrcode/poll", params={"qrid": "QRID1"})
         body = polled.json()
         self.assertEqual(body["status"], "confirmed")
-        self.assertIn("code=ABC", body["redirect"])
+        self.assertEqual(body["redirect"], weibo_qrcode.ALT_SENTINEL)
 
         session = weibo_qrcode._SESSIONS["QRID1"]
         session.http = _FakeSession([
@@ -257,13 +259,14 @@ class WeiboQrRoutesTest(unittest.TestCase):
             _Cookie("SUBP", "0033WrSXqPxfM725"),
             _Cookie("irrelevant", "x", domain="example.com"),
         ])
-        with patch.object(weibo_qrcode, "weibo_exchange_cookies", return_value=None), \
+        with patch.object(weibo_qrcode, "weibo_exchange_cookies", return_value=None) as exchange, \
                 patch.object(weibo_qrcode, "weibo_fetch_profile",
                              return_value={"uid": "1234567890", "screen_name": "微博测试号", "avatar": "https://tvax1/a.jpg"}):
             finished = self.client.post(
                 "/api/v1/platforms/weibo/qrcode/finish",
-                params={"qrid": "QRID1", "redirect": body["redirect"]},
+                params={"qrid": "QRID1", "redirect": "https://example.invalid/ignored"},
             )
+        exchange.assert_called_once_with(session.http, confirmed_payload["data"]["url"])
         self.assertEqual(finished.status_code, 200, finished.text)
         result = finished.json()
         self.assertTrue(result["success"])
@@ -291,6 +294,7 @@ class WeiboQrRoutesTest(unittest.TestCase):
     def test_finish_without_uid_is_rejected(self):
         self._start()
         session = weibo_qrcode._SESSIONS["QRID1"]
+        session.status = "confirmed"
         session.redirect = "https://passport.weibo.com/sso/signin?code=X"
         session.http = _FakeSession([_Cookie("SUB", "_2A25zk9abc")])
         with patch.object(weibo_qrcode, "weibo_exchange_cookies", return_value=None), \
@@ -303,6 +307,57 @@ class WeiboQrRoutesTest(unittest.TestCase):
         self.assertIn("编辑", detail)
         # 不留临时 cookie 文件
         self.assertEqual(sorted(p.name for p in self.cookies_dir.glob("*.json")), [])
+
+    def test_finish_requires_fresh_platform_confirmation(self):
+        self._start()
+        pending_payload = {
+            "retcode": weibo_qrcode.RETCODE_SCANNED,
+            "data": {"url": "https://passport.weibo.com/sso/signin?code=fixture"},
+        }
+        with patch.object(weibo_qrcode, "weibo_qr_check", return_value=pending_payload):
+            poll = self.client.get("/api/v1/platforms/weibo/qrcode/poll", params={"qrid": "QRID1"})
+        self.assertEqual(poll.json()["status"], "scanned")
+        params = {"qrid": "QRID1", "redirect": "https://example.invalid/ignored"}
+        route = "/api/v1/platforms/weibo/qrcode/finish"
+        with patch.object(weibo_qrcode, "weibo_exchange_cookies") as exchange:
+            self.assertEqual(self.client.post(route, params=params).status_code, 409)
+            session = weibo_qrcode._SESSIONS["QRID1"]
+            session.status = "confirmed"
+            session.redirect = "https://passport.weibo.com/sso/signin"
+            session.created_at = time.time() - weibo_qrcode.QR_TTL_SECONDS - 1
+            self.assertEqual(self.client.post(route, params=params).status_code, 410)
+        exchange.assert_not_called()
+
+    def test_finish_rejects_an_untrusted_server_callback(self):
+        self._start()
+        session = weibo_qrcode._SESSIONS["QRID1"]
+        session.status = "confirmed"
+        session.redirect = "https://passport.weibo.com.example.invalid/ignored"
+        with patch.object(weibo_qrcode, "weibo_exchange_cookies") as exchange:
+            result = self.client.post("/api/v1/platforms/weibo/qrcode/finish", params={"qrid": "QRID1"})
+        self.assertEqual(result.status_code, 502)
+        exchange.assert_not_called()
+
+    def test_cookie_exchange_validates_each_https_redirect(self):
+        redirect = requests.Response()
+        redirect.status_code = 302
+        redirect.headers["Location"] = "https://example.invalid/ignored"
+        http = Mock()
+        http.get.return_value = redirect
+        with self.assertRaises(ValueError):
+            weibo_qrcode.weibo_exchange_cookies(http, "https://passport.weibo.com/sso/signin")
+        http.get.assert_called_once()
+        self.assertFalse(http.get.call_args.kwargs["allow_redirects"])
+
+        http.reset_mock()
+        follow = requests.Response()
+        follow.status_code = 200
+        follow._content = b""
+        redirect.headers["Location"] = "https://passport.weibo.com/sso/signin"
+        http.get.side_effect = (redirect, follow)
+        weibo_qrcode.weibo_exchange_cookies(http, "https://passport.weibo.cn/sso/signin")
+        self.assertEqual(http.get.call_count, 2)
+        self.assertIsNone(http.get.call_args.kwargs["params"])
 
     def test_unknown_qrid_and_delete(self):
         missing = self.client.get("/api/v1/platforms/weibo/qrcode/poll", params={"qrid": "NOPE"})

@@ -8,15 +8,36 @@ Playwright扫码实现。
   —— 那份旧实现已标注为死代码，不参与任何实际链路，请勿再去修改它。
 """
 import asyncio
+import base64
+import re
+import sys
 import uuid
+from contextlib import suppress
 from typing import Dict, Any
+from urllib.parse import urlsplit, urlunsplit
 
 from loguru import logger
 from utils.automation_provider import async_playwright, Page, TimeoutError as BrowserTimeoutError
 from myUtils.automation_context_factory import create_context_with_policy
+from tools import project_browsers
 
 from .base import PlatformAdapter, QRCodeData, UserInfo, LoginResult, LoginStatus, risk_control_detected, scan_confirmation_visible
 from ..session_manager import tencent_session_manager
+
+
+_LOGIN_URL = "https://channels.weixin.qq.com/"
+_DIRECT_LOGIN_URL = "https://channels.weixin.qq.com/login.html"
+_QR_ROUTE = "https://open.weixin.qq.com/connect/qrconnect**"
+_QR_SELECTOR = "img.js_qrcode_img.web_qrcode_img"
+_QR_TIMEOUT_SECONDS = 36
+_QR_MAX_RETRIES = 2
+_QR_INITIAL_GRACE_SECONDS = 1.5
+_QR_RETRY_DELAY_SECONDS = 5
+_QR_POLL_SECONDS = 0.4
+
+
+class _QrPageUnavailable(RuntimeError):
+    pass
 
 
 async def _capture_qr_png(page, img) -> bytes:
@@ -28,6 +49,121 @@ async def _capture_qr_png(page, img) -> bytes:
         if not box or box["width"] <= 0 or box["height"] <= 0 or box["x"] < 0 or box["y"] < 0:
             raise
         return await page.screenshot(type="png", clip=box, animations="disabled", timeout=5000)
+
+
+async def _visible_login_qr(page):
+    for frame in page.frames:
+        source = urlsplit(frame.url)
+        if source.scheme != "https" or source.hostname != "open.weixin.qq.com" or source.path != "/connect/qrconnect":
+            continue
+        candidates = frame.locator(_QR_SELECTOR)
+        for index in range(await candidates.count()):
+            img = candidates.nth(index)
+            if await img.is_visible() and await img.evaluate("(img) => img.complete && img.naturalWidth > 0", timeout=1500):
+                return img
+    return None
+
+
+async def _wait_for_login_qr(page):
+    loop = asyncio.get_running_loop()
+    next_retry_at = loop.time() + _QR_INITIAL_GRACE_SECONDS
+    retries = 0
+    while True:
+        # The parent's retry message can appear while the child frame is still loading.
+        # Give each retry time to settle, and stop if the page keeps reporting failure.
+        try:
+            img = await _visible_login_qr(page)
+            if img is not None:
+                return img
+        except BrowserTimeoutError:
+            pass
+
+        retry = page.get_by_text("加载失败，点击重试", exact=True).first
+        if await retry.is_visible() and loop.time() >= next_retry_at:
+            if retries >= _QR_MAX_RETRIES:
+                raise _QrPageUnavailable("微信视频号登录页仍提示加载失败。请稍后重新获取二维码。")
+            retries += 1
+            with suppress(BrowserTimeoutError):
+                await retry.click(timeout=1500)
+            next_retry_at = loop.time() + _QR_RETRY_DELAY_SECONDS
+        await asyncio.sleep(_QR_POLL_SECONDS)
+
+
+def _scan_mode_url(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc != "open.weixin.qq.com" or parts.path != "/connect/qrconnect":
+        return url
+    # The official WxLogin SDK uses this widget option for a scan-only flow.
+    # Preserve every other query field, including the original OAuth state.
+    query, found = re.subn(r"(^|&)fast_login=[^&]*", r"\1fast_login=0", parts.query)
+    if not found:
+        query += ("&" if query else "") + "fast_login=0"
+    return urlunsplit(parts._replace(query=query))
+
+
+async def _select_scan_mode(route) -> None:
+    request = route.request
+    if request.is_navigation_request():
+        scan_url = _scan_mode_url(request.url)
+        if scan_url != request.url:
+            await route.continue_(url=scan_url)
+            return
+    await route.continue_()
+
+
+async def load_channels_login_qr(page) -> str:
+    """Show and capture a fresh, visible QR from the official login page."""
+    await page.route(_QR_ROUTE, _select_scan_mode)
+    try:
+        return await _capture_channels_login(page)
+    finally:
+        with suppress(Exception):
+            async with asyncio.timeout(1):
+                await page.unroute(_QR_ROUTE, _select_scan_mode)
+
+
+async def _capture_channels_login(page) -> str:
+    for url in (_LOGIN_URL, _DIRECT_LOGIN_URL):
+        stage = "打开微信视频号登录页"
+        try:
+            try:
+                response = await page.goto(url, timeout=12000, wait_until="commit")
+                if response and response.status >= 400:
+                    raise RuntimeError(f"微信视频号登录页暂时不可用（HTTP {response.status}）。")
+            except Exception as exc:
+                # The official landing page can interrupt its first navigation by redirecting.
+                if "ERR_ABORTED" not in str(exc):
+                    raise
+            stage = "等待微信显示二维码"
+            img = await _wait_for_login_qr(page)
+            stage = "读取微信二维码"
+            png = await _capture_qr_png(page, img)
+            return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        except BrowserTimeoutError as exc:
+            raise RuntimeError(f"{stage}超时。请稍后重新获取二维码。") from exc
+        except _QrPageUnavailable:
+            if url == _DIRECT_LOGIN_URL:
+                raise
+            # The official home page usually redirects here. Open the login
+            # page afresh once when the previous initialisation failed.
+    raise AssertionError("微信视频号没有可用的登录入口")
+
+
+async def _close_login_runtime(browser, playwright) -> None:
+    # Stop the driver even if closing Chromium itself fails.
+    for close in (getattr(browser, "close", None), getattr(playwright, "stop", None)):
+        if close is not None:
+            with suppress(Exception):
+                async with asyncio.timeout(2):
+                    await close()
+
+
+def _login_engine() -> str:
+    # On macOS the official page's desktop-WeChat quick login can stall in
+    # Chromium. The project Firefox renders the same site's QR flow normally.
+    if sys.platform == "darwin" and project_browsers.default_executable("firefox"):
+        return "firefox"
+    return "chromium"
 
 
 class TencentAdapter(PlatformAdapter):
@@ -48,104 +184,44 @@ class TencentAdapter(PlatformAdapter):
         """
         session_id = str(uuid.uuid4())
 
+        playwright = browser = None
+        registered = False
+        stage = "启动视频号登录浏览器"
         try:
-            # 创建浏览器会话
-            playwright = await async_playwright().start()
-            browser, context, _, _ = await create_context_with_policy(
-                playwright,
-                platform=self.platform_name,
-                account_id=None,
-                headless=self.headless,
-                force_ephemeral=True,
-                disable_proxy=True,
-                base_context_opts={"viewport": {"width": 1280, "height": 800}},
-                launch_kwargs={"args": ["--disable-blink-features=AutomationControlled"]},
-                engine_override="chromium",  # 登录二维码固定 chromium 无头，且不复用账号 profile
-            )
-            page = await context.new_page()
+            async with asyncio.timeout(_QR_TIMEOUT_SECONDS):
+                playwright = await async_playwright().start()
+                browser, context, _, _ = await create_context_with_policy(
+                    playwright,
+                    platform=self.platform_name,
+                    account_id=None,
+                    headless=self.headless,
+                    force_ephemeral=True,
+                    disable_proxy=True,
+                    base_context_opts={"viewport": {"width": 1280, "height": 800}},
+                    engine_override=_login_engine(),
+                )
+                page = await context.new_page()
+                stage = "等待微信显示二维码"
+                qr_image = await load_channels_login_qr(page)
 
-            # ✅ 使用 SessionManager 存储会话（内存 + Redis）
             tencent_session_manager.create_session(session_id, {
                 "playwright": playwright,
                 "browser": browser,
                 "context": context,
                 "page": page
             })
-
-            # 访问视频号平台
-            login_url = "https://channels.weixin.qq.com/login.html"
-            try:
-                await page.goto(login_url, timeout=60000, wait_until="domcontentloaded")
-            except Exception as _goto_err:
-                # 页面加载中可能 ERR_ABORTED（重定向/iframe 资源中断）；页面本身仍可用，
-                # 继续找二维码，不要整次生成直接 500。
-                if "ERR_ABORTED" not in str(_goto_err):
-                    raise
-                logger.warning(f"[Tencent] goto aborted, continue: {_goto_err}")
-
-            # 二维码在微信 OAuth iframe 中。goto 命中缓存时很快返回，iframe 常常先显示
-            # 「加载失败，点击重试」，不点就永远没有二维码（实测 No QR）。所以轮询等待，
-            # 找不到二维码时点一次重试，最多三轮。
-            # 2026-08 实测当前页面为 img.js_qrcode_img.web_qrcode_img，实际可见二维码为 160×160。
-            # 不使用整页截图，也不以不再成立的 180px 阈值判断。
-            img = None
-            for _attempt in range(3):
-                deadline = asyncio.get_event_loop().time() + 12
-                while asyncio.get_event_loop().time() < deadline:
-                    for frame in page.frames:
-                        try:
-                            if "open.weixin.qq.com/connect/qrconnect" not in (frame.url or ""):
-                                continue
-                            candidates = frame.locator("img.js_qrcode_img.web_qrcode_img")
-                            for index in range(await candidates.count()):
-                                candidate = candidates.nth(index)
-                                if await candidate.is_visible():
-                                    img = candidate
-                                    break
-                            if img is not None:
-                                break
-                        except Exception:
-                            continue
-                    if img is not None:
-                        break
-                    await asyncio.sleep(1)
-                if img is not None:
-                    break
-                clicked = False
-                for retry_text in ("加载失败，点击重试", "点击重试"):
-                    try:
-                        retry_loc = page.get_by_text(retry_text, exact=False)
-                        if await retry_loc.count():
-                            await retry_loc.first.click(timeout=5000)
-                            clicked = True
-                            logger.info("[Tencent] QR iframe failed, clicked retry")
-                            break
-                    except Exception:
-                        continue
-                if not clicked:
-                    await asyncio.sleep(2)
-
-            if img is None:
-                raise RuntimeError("No WeChat Channels QR code image found")
-
-            # 将已精确定位的二维码元素转为 data URL。微信的 img src 是相对
-            # /connect/qrcode/... 路径；元素截图可避免前端跨域/相对路径问题。
-            png = await _capture_qr_png(page, img)
-            import base64
-            b64 = base64.b64encode(png).decode("utf-8")
-
-            logger.info(f"[Tencent] QR code extracted: session={session_id[:8]}")
+            registered = True
             return QRCodeData(
                 session_id=session_id,
-                qr_url=login_url,
-                qr_image=f"data:image/png;base64,{b64}",
-                expires_in=300
+                qr_url=_LOGIN_URL,
+                qr_image=qr_image,
+                expires_in=300,
             )
-
-        except Exception as e:
-            await self.cleanup_session(session_id)
-            logger.error(f"[Tencent] QR generation failed: {e}")
-            raise
+        except (TimeoutError, BrowserTimeoutError) as exc:
+            raise RuntimeError(f"{stage}超时。请稍后重新获取二维码。") from exc
+        finally:
+            if not registered:
+                await _close_login_runtime(browser, playwright)
 
     async def poll_status(self, session_id: str) -> LoginResult:
         """
@@ -231,20 +307,7 @@ class TencentAdapter(PlatformAdapter):
         if not session:
             return
 
-        try:
-            # ✅ 安全关闭 browser（检查是否为 None）
-            browser = session.get("browser")
-            if browser:
-                await browser.close()
-                logger.debug(f"[Tencent] Browser closed for session {session_id}")
-
-            # ✅ 安全停止 playwright（检查是否为 None）
-            playwright = session.get("playwright")
-            if playwright:
-                await playwright.stop()
-                logger.debug(f"[Tencent] Playwright stopped for session {session_id}")
-        except Exception as e:
-            logger.warning(f"[Tencent] Cleanup failed: {e}")
+        await _close_login_runtime(session.get("browser"), session.get("playwright"))
 
     async def sms_action(self, session_id, action, code=None, account_choice=None):
         if action != 'select_account':

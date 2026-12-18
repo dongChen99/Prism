@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import re
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -21,6 +22,25 @@ from .base import (PlatformAdapter, QRCodeData, LoginResult, LoginStatus, UserIn
 LOGIN_URL = "https://mp.weixin.qq.com/"
 COOKIE_DOMAINS = frozenset({"weixin.qq.com", "mp.weixin.qq.com"})
 IDENTITY = re.compile(r"gh_[A-Za-z0-9_]{3,80}\Z")
+_QR_SELECTOR = (
+    'img.login__type__container__scan__qrcode, '
+    '.login__type__container__scan__qrcode img, '
+    '.login__qrcode img, '
+    'img[src*="/cgi-bin/scanloginqrcode"]'
+)
+_CAPTURE_QR = """img => {
+    const src = new URL(img.currentSrc || img.src, document.baseURI);
+    if (!img.checkVisibility() || !img.offsetWidth || !img.offsetHeight
+        || !img.complete || img.naturalWidth < 100 || img.naturalHeight < 100
+        || src.origin !== 'https://mp.weixin.qq.com' || src.pathname !== '/cgi-bin/scanloginqrcode') return '';
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext('2d');
+    if (!g) return '';
+    g.drawImage(img, 0, 0);
+    return c.toDataURL('image/png');
+}"""
 
 # Read only the current official page's own bootstrap identity and visible UI.
 # Never use token/uin, nickname or a QR ID as a stable account identity.
@@ -90,6 +110,30 @@ def account_type_label(account_type: str) -> str:
     return ACCOUNT_TYPE_LABELS.get(str(account_type or "").strip(), "微信公众号")
 
 
+async def _capture_visible_qr(page) -> str:
+    switched_to_scan = False
+    while True:
+        parsed = urlparse(page.url)
+        if parsed.scheme != "https" or parsed.hostname != "mp.weixin.qq.com":
+            raise ValueError("Unexpected login origin")
+
+        qr = page.locator(_QR_SELECTOR).first
+        if await qr.is_visible():
+            # Validate visibility and copy the current pixels in one evaluation.
+            # An extra image request would issue a QR the page is not polling.
+            data_url = await qr.evaluate(_CAPTURE_QR, timeout=2500)
+            if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,") and len(data_url) > 500:
+                return data_url
+        elif not switched_to_scan:
+            # The official page can default to desktop WeChat quick login.
+            # Use its visible scan option and continue the same login session.
+            enter_scan = page.locator("a").filter(has_text=re.compile(r"^\s*扫码登录\s*$")).first
+            if await enter_scan.is_visible():
+                await enter_scan.click(timeout=2500)
+                switched_to_scan = True
+        await asyncio.sleep(0.25)
+
+
 @dataclass
 class _Session:
     deadline: float
@@ -112,11 +156,16 @@ class WechatMPAdapter(PlatformAdapter):
     async def _open_browser(self, resources):
         from utils.automation_provider import async_playwright
         from myUtils.automation_context_factory import create_context_with_policy
+        from tools import project_browsers
+
+        # On macOS, Firefox reliably renders the official QR view even when the
+        # Chromium page returns to desktop quick login after entering scan mode.
+        engine = "firefox" if sys.platform == "darwin" and project_browsers.default_executable("firefox") else "chromium"
         resources["playwright"] = await async_playwright().start()
         browser, context, _, _ = await create_context_with_policy(
             resources["playwright"], platform=self.platform_name, account_id=None,
             headless=self.config.get("headless", True), force_ephemeral=True,
-            disable_proxy=True, engine_override="chromium",
+            disable_proxy=True, engine_override=engine,
             base_context_opts={"viewport": {"width": 1280, "height": 800}})
         resources.update(browser=browser, context=context)
         resources["page"] = await context.new_page()
@@ -126,56 +175,12 @@ class WechatMPAdapter(PlatformAdapter):
         session = _Session(self._clock() + self._ttl)
         self._sessions[sid] = session
         try:
-            await asyncio.wait_for(self._browser_factory(session.resources), timeout=60)
-            page = session.resources["page"]
-            context = session.resources["context"]
-            await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
-            if urlparse(page.url).hostname != "mp.weixin.qq.com":
-                raise ValueError("Unexpected login origin")
-            qr_selector = (
-                'img.login__type__container__scan__qrcode, '
-                '.login__type__container__scan__qrcode img, '
-                '.login__qrcode img, '
-                'img[src*="/cgi-bin/scanloginqrcode"]'
-            )
-            qr = page.locator(qr_selector).first
-            await qr.wait_for(state="visible", timeout=20000)
-            # 必须等二维码 <img> 真正下载并解码出像素，否则 domcontentloaded 刚结束时会截到纯白空块。
-            qr_src = ""
-            ready_deadline = self._clock() + 15.0
-            while self._clock() < ready_deadline:
-                meta = await qr.evaluate(
-                    "el => ({complete: Boolean(el.complete), nw: el.naturalWidth || 0, "
-                    "nh: el.naturalHeight || 0, src: el.currentSrc || el.src || ''})"
-                )
-                qr_src = str((meta or {}).get("src") or "")
-                if (
-                    meta
-                    and meta.get("complete")
-                    and int(meta.get("nw") or 0) >= 100
-                    and int(meta.get("nh") or 0) >= 100
-                    and "/cgi-bin/scanloginqrcode" in qr_src
-                ):
-                    break
-                await asyncio.sleep(0.25)
-            # 绝对不能再次 HTTP GET qr_src：微信 scanloginqrcode?action=getqrcode 是有状态发码接口，
-            # 重复请求会覆盖 uuid，导致手机扫的新码与页面 JS 轮询的旧码错位！
-            # 直接用同源 Canvas 导出页面中已渲染好的原像素 PNG（0 次额外请求，472x472 清晰原图）。
-            data_url = await qr.evaluate(
-                """(img) => {
-                    if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return '';
-                    const c = document.createElement('canvas');
-                    c.width = img.naturalWidth;
-                    c.height = img.naturalHeight;
-                    const g = c.getContext('2d');
-                    if (!g) return '';
-                    g.drawImage(img, 0, 0);
-                    return c.toDataURL('image/png');
-                }"""
-            )
-            if not (isinstance(data_url, str) and data_url.startswith("data:image/png;base64,") and len(data_url) > 500):
-                qr_bytes = await qr.screenshot(type="png", animations="disabled", timeout=15000)
-                data_url = "data:image/png;base64," + base64.b64encode(qr_bytes).decode("ascii")
+            async with asyncio.timeout(30):
+                await self._browser_factory(session.resources)
+                page = session.resources["page"]
+                await page.goto(LOGIN_URL, wait_until="commit", timeout=12000)
+                data_url = await _capture_visible_qr(page)
+            session.deadline = self._clock() + self._ttl
             session.expiry = asyncio.create_task(self._expire(sid))
             return QRCodeData(sid, LOGIN_URL, data_url, self._ttl)
         except asyncio.CancelledError:

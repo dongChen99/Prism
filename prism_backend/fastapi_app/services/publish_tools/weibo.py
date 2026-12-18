@@ -56,7 +56,6 @@ def _poll_params() -> Dict[str, Any]:
         "type": "object",
         "properties": {
             "qrid": {"type": "string", "description": "login_to_weibo 返回的 qrid"},
-            "redirect": {"type": "string", "description": "已确认时附带的登录回调地址（finish 需要）", "default": ""},
             "finish": {"type": "boolean", "description": "status=confirmed 时自动换 Cookie 并入库", "default": True},
         },
         "required": ["qrid"],
@@ -78,8 +77,7 @@ def _poll_handler() -> Callable[..., Any]:
             result["redirect"] = polled.redirect
         finish = kwargs.get("finish", True)
         if polled.status == "confirmed" and finish not in (False, "false", "0"):
-            redirect = str(kwargs.get("redirect") or "").strip() or polled.redirect
-            finished = await weibo_qrcode_finish(qrid=qrid, redirect=redirect)
+            finished = await weibo_qrcode_finish(qrid=qrid)
             result.update({"success": bool(finished.get("success")), "account": finished.get("account")})
         return result
 
