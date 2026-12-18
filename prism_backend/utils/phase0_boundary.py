@@ -25,8 +25,11 @@ def permitted(method, path, worker=False):
     if worker:
         return path.startswith(("/qrcode/", "/sms/", "/creator/", "/account/"))
     if method == "DELETE":
-        parent, _, session = path.rpartition("/")
-        return path.startswith("/api/v1/auth/sessions/") or bool(session and parent in _LOGIN_SESSION_PATHS)
+        parent, _, target = path.rpartition("/")
+        return path.startswith("/api/v1/auth/sessions/") or bool(target and (
+            parent in _LOGIN_SESSION_PATHS
+            or (parent == "/api/v1/accounts" and target != "invalid")
+        ))
     if method == "PUT":
         return path == "/api/v1/official-data/interaction-sync/settings"
     if method != "POST":

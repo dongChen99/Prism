@@ -1080,17 +1080,29 @@ function AccountPageContent() {
   }
 
   const handleDelete = async (id: string) => {
+    let response: Response
     try {
-      const response = await fetch(`${backendBaseUrl}/api/v1/accounts/${encodeURIComponent(id)}`, {
+      response = await fetch(`${backendBaseUrl}/api/v1/accounts/${encodeURIComponent(id)}`, {
         method: "DELETE"
       })
-      if (!response.ok) throw new Error("delete failed")
-      toast({ title: "账号已删除", description: "该账号将不再参与自动化任务" })
-      await refetch()
-    } catch (error) {
-      console.error(error)
-      toast({ variant: "destructive", title: "删除失败", description: "请稍后再试" })
+    } catch {
+      toast({ variant: "destructive", title: "删除失败", description: "无法连接本机服务，请稍后再试。" })
+      return
     }
+    const result = await response.json().catch(() => null)
+    if (!response.ok || !result?.success) {
+      const description = response.status === 403
+        ? "当前访问没有删除账号的权限。请从本机控制台重试。"
+        : response.status === 404
+          ? "这个账号已经不在列表中。"
+          : `本机服务未完成删除（HTTP ${response.status}）。`
+      toast({ variant: "destructive", title: "删除失败", description })
+      if (response.status === 404) void queryClient.invalidateQueries({ queryKey: ["accounts"] })
+      return
+    }
+    setAccounts(current => current.filter(account => account.id !== id))
+    toast({ title: "账号已删除", description: "该账号将不再参与自动化任务。" })
+    void queryClient.invalidateQueries({ queryKey: ["accounts"] })
   }
 
   const handleEnrichTikhub = async (account: Account) => {
@@ -1383,7 +1395,7 @@ function AccountPageContent() {
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>确认删除账号？</AlertDialogTitle>
-                <AlertDialogDescription>该账号将从矩阵中移除，无法参与后续自动化任务。</AlertDialogDescription>
+              <AlertDialogDescription>该账号将从矩阵中移除，无法参与后续自动化任务。重新添加时可能需要登录。</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>取消</AlertDialogCancel>

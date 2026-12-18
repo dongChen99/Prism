@@ -1195,33 +1195,48 @@ class CookieManager:
             conn.commit()
         return cursor.rowcount > 0
 
+    def _managed_cookie_path(self, cookie_file: str) -> Optional[Path]:
+        if not cookie_file:
+            return None
+        root = self.cookies_dir.resolve()
+        candidate = root / cookie_file
+        try:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(root) and resolved.is_file():
+                return resolved
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return None
+
     def delete_account(self, account_id: str) -> bool:
         with self.lock, sqlite3.connect(self.db_path) as conn:
-            # 获取账号信息以删除相关文件
-            cursor = conn.execute("SELECT cookie_file, platform, user_id FROM cookie_accounts WHERE account_id = ?", (account_id,))
-            row = cursor.fetchone()
-            if row:
-                # 1. 删除Cookie文件
-                file_path = self.cookies_dir / row[0]
-                if file_path.exists():
-                    file_path.unlink()
-                    logger.info(f"[CookieManager] Deleted cookie file: {file_path}")
-
-                # 2. 删除持久化浏览器目录
-                platform = row[1] if row[1] else CODE_TO_PLATFORM.get(row[1], "")
-                user_id = row[2]  # 获取 user_id
-                if platform:
-                    try:
-                        from myUtils.browser_context import persistent_browser_manager
-                        success = persistent_browser_manager.cleanup_user_data(account_id, platform, user_id)
-                        if success:
-                            logger.info(f"[CookieManager] Deleted browser profile for {platform}_{user_id or account_id}")
-                    except Exception as e:
-                        logger.warning(f"[CookieManager] Failed to delete browser profile: {e}")
-
-            cursor = conn.execute("DELETE FROM cookie_accounts WHERE account_id = ?", (account_id,))
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT cookie_file, platform, user_id FROM cookie_accounts WHERE account_id = ?", (account_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            cookie_file, platform, user_id = row
+            file_path = self._managed_cookie_path(cookie_file) if platform != "twitter" else None
+            if file_path:
+                other_files = conn.execute(
+                    "SELECT cookie_file FROM cookie_accounts WHERE account_id != ? AND platform != 'twitter'",
+                    (account_id,),
+                )
+                if not any(file_path == self._managed_cookie_path(ref) for (ref,) in other_files):
+                    (self.cookies_dir / cookie_file).unlink(missing_ok=True)
+            conn.execute("DELETE FROM cookie_accounts WHERE account_id = ?", (account_id,))
+            shared_profile = conn.execute(
+                "SELECT 1 FROM cookie_accounts WHERE platform = ? AND user_id = ? LIMIT 1", (platform, user_id),
+            ).fetchone()
             conn.commit()
-            return cursor.rowcount > 0
+            if platform in PLATFORM_CODES and user_id and not shared_profile and not any(c in user_id for c in "/\\\x00"):
+                try:
+                    from myUtils.browser_context import persistent_browser_manager
+                    persistent_browser_manager.cleanup_user_data(account_id, platform, user_id)
+                except Exception:
+                    logger.warning("[CookieManager] Failed to delete browser profile")
+            return True
 
     def delete_invalid_accounts(self) -> int:
         """删除所有状态不为 'valid' 的账号"""

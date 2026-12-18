@@ -1,4 +1,6 @@
 """Synthetic local requests with no browsers or platform calls."""
+import sqlite3
+from threading import Lock
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
@@ -33,6 +35,65 @@ def test_local_console_can_set_only_the_interaction_schedule():
     assert client.put(path, headers={"Origin": "https://example.invalid"}).status_code == 403
     assert worker.put(path).status_code == 403
     assert client.put("/api/v1/system/celery-concurrency").status_code == 403
+
+
+def test_local_console_can_delete_one_account_only():
+    path = "/api/v1/accounts/fixture-one"
+    origin = {"Origin": "http://localhost:3000"}
+    assert client.delete(path, headers=origin).status_code == 200
+    assert client.delete(path, headers={"Origin": "https://example.invalid"}).status_code == 403
+    assert client.delete(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.delete(f"{path}/extra", headers=origin).status_code == 403
+    assert client.delete("/api/v1/accounts/invalid", headers=origin).status_code == 403
+    assert client.delete("/api/v1/official-data/works/fixture").status_code == 403
+
+
+def test_real_delete_route_removes_only_the_selected_local_binding(tmp_path, monkeypatch):
+    from fastapi_app.api.v1.accounts.router import router, account_service
+    from myUtils import browser_context
+    from myUtils.cookie_manager import CookieManager
+
+    manager = CookieManager.__new__(CookieManager)
+    manager.db_path = tmp_path / "test.db"
+    manager.cookies_dir = tmp_path / "credentials"
+    manager.cookies_dir.mkdir()
+    manager.lock = Lock()
+    manager._ensure_database()
+    owned = manager.cookies_dir / "normal.json"
+    shared = manager.cookies_dir / "shared.json"
+    external = tmp_path / "outside.json"
+    for path in (owned, shared, external):
+        path.write_text("fixture storage")
+
+    cleanup = Mock()
+    monkeypatch.setattr(browser_context.persistent_browser_manager, "cleanup_user_data", cleanup)
+    monkeypatch.setattr(account_service, "manager", manager)
+    with sqlite3.connect(manager.db_path) as conn:
+        for identifier, cookie_file, user_id in (
+            ("fixture-one", "normal.json", "first"),
+            ("fixture-shared", "shared.json", "common"),
+            ("fixture-keep", str(shared), "common"),
+            ("fixture-empty", "", ""),
+            ("fixture-outside", str(external), "../unsafe"),
+        ):
+            conn.execute(
+                """INSERT INTO cookie_accounts (account_id, platform, platform_code, name, status, cookie_file, user_id)
+                   VALUES (?, 'bilibili', 5, 'fixture', 'valid', ?, ?)""",
+                (identifier, cookie_file, user_id),
+            )
+
+    local_app = FastAPI()
+    local_app.include_router(router, prefix="/api/v1/accounts")
+    with TestClient(LocalVerification(local_app), base_url="http://127.0.0.1:7000") as isolated:
+        for identifier in ("fixture-one", "fixture-shared", "fixture-empty", "fixture-outside"):
+            path = f"/api/v1/accounts/{identifier}"
+            response = isolated.delete(path)
+            assert response.status_code == 200 and response.json()["success"]
+            assert isolated.delete(path).status_code == 404
+    assert not owned.exists() and shared.is_file() and external.is_file()
+    cleanup.assert_called_once_with("fixture-one", "bilibili", "first")
+    with sqlite3.connect(manager.db_path) as conn:
+        assert conn.execute("SELECT account_id FROM cookie_accounts").fetchall() == [("fixture-keep",)]
 
 
 def test_local_console_can_start_finish_and_cancel_only_supported_login_routes():
