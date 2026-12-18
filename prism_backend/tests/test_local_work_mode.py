@@ -79,6 +79,8 @@ def test_work_mode_enables_only_relevant_publish_requests(tmp_path, monkeypatch)
             "/api/v1/tool-catalog/save_draft_note_to_xiaohongshu",
             "/api/v1/tool-catalog/publish_video_to_channels",
             "/api/v1/plans/3/publish",
+            "/api/v1/accounts/fixture/creator-center/open",
+            "/api/v1/tool-catalog/open_creator_publish_page",
         )
         for path in routes:
             assert client.post(path).status_code == 403
@@ -87,5 +89,9 @@ def test_work_mode_enables_only_relevant_publish_requests(tmp_path, monkeypatch)
             assert client.post(path).status_code == 200
             assert client.post(path, headers={"Origin": "https://example.invalid"}).status_code == 403
             assert client.post(path, headers={"Host": "example.invalid"}).status_code == 403
-        for path in ("/mcp", "/api/v1/publish/debug/capture", "/api/v1/system/celery-concurrency"):
+        for path in (
+            "/mcp", "/api/v1/publish/debug/capture", "/api/v1/system/celery-concurrency",
+            "/api/v1/accounts/fixture/creator-center/open-biliup",
+            "/api/v1/accounts/fixture/creator-center/open/extra",
+        ):
             assert client.post(path).status_code == 403

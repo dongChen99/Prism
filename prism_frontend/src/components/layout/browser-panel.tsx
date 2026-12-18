@@ -175,13 +175,20 @@ export function BrowserPanel() {
         sessionStorage.setItem(STORE_KEY, JSON.stringify(known))
         setSessions(known)
         setSelectedId(current => current && known.some(item => item.id === current) ? current : parsed?.id || known[0]?.id || "")
+        return parsed
       } catch { /* An unavailable or invalid session is shown as an empty panel. */ }
     }
+    const showActiveSession = () => {
+      const active = sync()
+      if (!active?.id) return
+      setSelectedId(active.id)
+      setOpen(true)
+    }
     sync()
-    window.addEventListener("prism-browser-open", sync)
+    window.addEventListener("prism-browser-open", showActiveSession)
     const timer = setInterval(sync, 1000)
     window.addEventListener("storage", sync)
-    return () => { clearInterval(timer); window.removeEventListener("storage", sync); window.removeEventListener("prism-browser-open", sync) }
+    return () => { clearInterval(timer); window.removeEventListener("storage", sync); window.removeEventListener("prism-browser-open", showActiveSession) }
   }, [])
 
   const removeSession = useCallback((id: string) => {

@@ -56,6 +56,8 @@ def write_local_mode(mode):
 
 
 def _work_write(method, path):
+    if method == "POST" and re.fullmatch(r"/api/v1/accounts/[^/]+/creator-center/open", path):
+        return True
     if any(path == root or path.startswith(root + "/") for root in (
         "/api/v1/files", "/api/v1/plans", "/api/v1/tasks", "/api/v1/campaigns",
     )):
@@ -70,10 +72,12 @@ def _work_write(method, path):
             re.fullmatch(r"(?:note-)?presets/[^/]+", relative)
         )
     tool = path.removeprefix("/api/v1/tool-catalog/")
-    return method == "POST" and tool != path and bool(re.fullmatch(
-        r"(?:preview_|publish_(?:video|note|article)_to_|save_draft_(?:note_)?to_)[a-z0-9_]+",
-        tool,
-    ))
+    return method == "POST" and tool != path and (
+        tool == "open_creator_publish_page" or bool(re.fullmatch(
+            r"(?:preview_|publish_(?:video|note|article)_to_|save_draft_(?:note_)?to_)[a-z0-9_]+",
+            tool,
+        ))
+    )
 
 
 def permitted(method, path, worker=False, mode="verification"):
