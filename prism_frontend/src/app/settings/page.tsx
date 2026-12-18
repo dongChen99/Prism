@@ -49,6 +49,7 @@ import {
 import { ConfirmModal } from "./components/ConfirmModal"
 import { ActionRow } from "./components/ActionRow"
 import { InteractionSyncCard } from "./components/InteractionSyncCard"
+import { LocalModeCard } from "./components/LocalModeCard"
 import {
   type PlatformBrowserChoice,
   type PlatformBrowserKey,
@@ -589,6 +590,7 @@ export default function SettingsPage() {
         />
       </div>
 
+      <LocalModeCard />
       <InteractionSyncCard />
 
       {/* CMS 后台入口：登录模式 / 无头等系统配置都在 CMS 页 */}

@@ -6,7 +6,7 @@
 from utils.subprocesses import hidden_process_kwargs
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Body, Request
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Literal
 import asyncio
 import logging
 import os
@@ -27,6 +27,31 @@ router = APIRouter(prefix="/system", tags=["系统维护"])
 
 # 注册子路由
 router.include_router(browser_profiles_router)
+
+
+class LocalModeRequest(BaseModel):
+    mode: Literal["verification", "work"]
+
+
+@router.get("/local-mode")
+def get_local_mode():
+    from utils.phase0_boundary import local_mode_file, read_local_mode
+
+    return {"available": local_mode_file() is not None, "mode": read_local_mode()}
+
+
+@router.put("/local-mode")
+def set_local_mode(payload: LocalModeRequest):
+    from utils.phase0_boundary import local_mode_file, write_local_mode
+
+    if local_mode_file() is None:
+        raise HTTPException(status_code=404, detail="本机运行模式不可用")
+    try:
+        write_local_mode(payload.mode)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="无法保存本机运行模式") from exc
+    return {"available": True, "mode": payload.mode}
+
 
 # 脚本路径配置
 SCRIPTS_DIR = Path(__file__).parent.parent.parent.parent / "scripts"

@@ -40,7 +40,7 @@ def environment():
     env.update(
         PRISM_RUNTIME_DATA_DIR=str(DATA), PRISM_DATA_DIR=str(DATA / "data"),
         PRISM_WORKSPACE="default", PRISM_BACKEND_HOST=HOST, PRISM_BACKEND_PORT="7000",
-        PRISM_PHASE_ZERO="1", PRISM_FILTERED_LOGS="1",
+        PRISM_PHASE_ZERO="1", PRISM_LOCAL_MODE_FILE=str(RUN / "local-mode"), PRISM_FILTERED_LOGS="1",
         PRISM_PM2_MANAGES_HERMES_UI="1", PRISM_RELOAD_MODE="off",
         HERMES_HOME=str(DATA / "hermes-home"), PRISM_HERMES_HOME=str(DATA / "hermes-home"),
         NEXT_PUBLIC_BACKEND_URL=f"http://{HOST}:7000", NEXT_TELEMETRY_DISABLED="1",
