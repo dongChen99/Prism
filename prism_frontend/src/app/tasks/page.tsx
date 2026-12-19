@@ -1,6 +1,7 @@
 "use client"
 
 import { APP_NAME } from "@/lib/brand"
+import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
@@ -760,6 +761,9 @@ export default function TasksPage() {
                 删除选中 ({selectedManualIds.length})
               </Button>
             )}
+            <Button variant="outline" className="rounded-2xl" asChild>
+              <Link href="/tasks/verification">发布身份验证</Link>
+            </Button>
             <Button
               variant="ghost"
               className="rounded-2xl border border-border/70 bg-black"

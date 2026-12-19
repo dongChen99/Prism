@@ -1,8 +1,8 @@
 """每平台发布/登录/校验工具包 —— 每平台一个独立模块。
 
 模块划分（改其中一个平台不影响其他平台）：
-  douyin / kuaishou / xiaohongshu  视频 + 图文/笔记 + 登录 + 校验
-  bilibili / channels / baijiahao / tiktok / youtube  视频 + 登录 + 校验（无图文）
+  douyin / kuaishou / xiaohongshu / channels  视频 + 图文/笔记 + 登录 + 校验
+  bilibili / baijiahao / tiktok / youtube  视频 + 登录 + 校验（无图文）
   weibo  只有登录/校验（扫码登录通道），发布仍在平台页面手动完成
 
 每个平台模块导出 ``SPECS: list[ToolSpec]``。这里汇总注册到 ``tool_catalog``，

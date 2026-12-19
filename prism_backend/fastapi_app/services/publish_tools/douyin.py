@@ -59,7 +59,9 @@ def _video_params() -> Dict[str, Any]:
 def _note_params() -> Dict[str, Any]:
     props = _common_note_params()
     props.update({
-        "bgm": {"type": "string", "description": "BGM 音乐名（可选）", "default": ""},
+        "bgm": {"type": "string", "description": "曲库完整歌名，未匹配会停止提交", "default": ""},
+        "bgm_artist": {"type": "string", "description": "歌手全名，可单独指定，按曲库署名核对"},
+        "expected_name": {"type": "string", "description": "指定本地昵称并查重、校验账号归属"},
         "declaration": {"type": "string", "description": "自主声明内容", "default": ""},
         "location": {"type": "string", "description": "地理位置 POI", "default": ""},
         "collection": {"type": "string", "description": "合集名/不加入合集", "default": ""},
@@ -187,6 +189,8 @@ def _build_douyin_note_app(kwargs: Dict[str, Any], *, tool_name: str, preview_on
         publish_strategy=DOUYIN_PUBLISH_STRATEGY_SCHEDULED if schedule else "immediate",
         debug=debug, headless=headless,
         bgm=str(kwargs.get("bgm") or ""),
+        bgm_artist=str(kwargs.get("bgm_artist") or ""),
+        expected_name=str(kwargs.get("expected_name") or ""),
         declaration=declaration,
         location=str(kwargs.get("location") or ""),
         collection=(kwargs.get("collection") or None),
@@ -211,6 +215,7 @@ def _note_handler() -> Callable[..., Any]:
         app, declaration, declaration_info = _build_douyin_note_app(kwargs, tool_name="publish_note_to_douyin")
         await run_main(app)
         return {"success": True, "platform": NAME, "kind": "note",
+                "music": getattr(app, "music", None), "collection": getattr(app, "collection", None),
                 "platform_readback": "not_performed",
                 "declaration": declaration, "declaration_source": declaration_info,
                 "message": "抖音 图文/笔记发布流程结束（success 不是平台回读）"}
@@ -275,7 +280,28 @@ def _check_handler() -> Callable[..., Any]:
     return handler
 
 
+async def _note_status(account_file, expected_name, title, note=""):
+    from uploader.douyin_uploader.note_checks import lookup
+    return await lookup(account_file, expected_name, title, note)
+
+
+async def _note_collection(account_file, expected_name, collection, create=False):
+    from uploader.douyin_uploader.note_checks import prepare_collection
+    return await prepare_collection(account_file, expected_name, collection, create)
+
+
 SPECS = [
+    ToolSpec(name="create_note_collection_douyin", description="核对抖音合集管理。仅在列表为空且显式 create=true 时暂存首个合集，不改已有作品。",
+             parameters={"type": "object", "properties": {
+                 "account_file": {"type": "string"}, "expected_name": {"type": "string"},
+                 "collection": {"type": "string"}, "create": {"type": "boolean", "default": False}},
+                 "required": ["account_file", "expected_name", "collection"]},
+             handler=_note_collection, category="douyin_publish", output_summary="暂存合集不代表已公开"),
+    ToolSpec(name="preview_note_status_douyin", description="只读核对抖音作品列表中的同标题或同开头图文",
+             parameters={"type": "object", "properties": {k: _note_params()["properties"][k]
+                         for k in ("account_file", "expected_name", "title", "note")},
+                         "required": ["account_file", "expected_name", "title"]},
+             handler=_note_status, category="douyin_publish", output_summary="作品列表匹配项，与是否公开分别确认"),
     ToolSpec(
         name="save_draft_to_douyin",
         description="把视频存为抖音草稿（点「暂存离开」，绝不发布，发布接口被拦截）。thumbnail_landscape=4:3、thumbnail_portrait=3:4 可同时上传；"

@@ -633,10 +633,10 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
             + (f"；截图: {shot}" if shot else "")
         )
 
-    async def validate_base_args(self):
+    async def validate_base_args(self, *, verify_on_editor=False):
         if not os.path.exists(self.account_file):
             raise RuntimeError(f"cookie文件不存在，请先完成小红书登录: {self.account_file}")
-        if not await cookie_auth(self.account_file):
+        if not verify_on_editor and not await cookie_auth(self.account_file):
             raise RuntimeError(f"cookie文件已失效，请先完成小红书登录: {self.account_file}")
 
         if self.publish_strategy not in {
@@ -1414,6 +1414,8 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         preview_only: bool = False,
         save_draft: bool = False,
         declare_original: bool = False,
+        expected_name: str = "",
+        collection: str = "",
     ):
         super().__init__(
             publish_date=publish_date,
@@ -1422,6 +1424,9 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
             debug=debug,
             headless=headless,
         )
+        self.expected_name = expected_name.strip()
+        self.collection = collection.strip()
+        self.preflight = None
         self.image_paths = image_paths
         self.note = note or ""
         self.tags = tags or []
@@ -1439,7 +1444,7 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         if not self.title or not str(self.title).strip():
             raise ValueError("图文模式下，title 是必须的")
         validate_xhs_meta(self.title, self.tags, self.desc)
-        await self.validate_base_args()
+        await self.validate_base_args(verify_on_editor=bool(self.expected_name))
 
         if isinstance(self.image_paths, (str, Path)):
             self.image_paths = [self.image_paths]
@@ -1458,8 +1463,17 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         blocked_requests: list = []
         if self.preview_only or self.save_draft:
             blocked_requests = await self.install_preview_publish_guard(page)
-        await page.goto(publish_url)
-        await page.wait_for_url(publish_url)
+        if self.expected_name:
+            from fastapi_app.services.xiaohongshu_notes import _is_creator_response, _PROFILE
+            bound_id = self.bound_user_id()
+            async with page.expect_response(lambda r: _is_creator_response(r, _PROFILE), timeout=20000) as profile:
+                await page.goto(publish_url, wait_until="domcontentloaded")
+                if "/login" in page.url:
+                    raise XiaohongshuPublishBlocked("小红书登录已过期，请在本地账号管理重新绑定")
+            self.check_profile(await (await profile.value).json(), bound_id)
+        else:
+            await page.goto(publish_url)
+        await page.wait_for_url(publish_url, timeout=20000)
 
         upload_input = page.locator('input[type="file"][accept*="image"]').first
         if not await upload_input.count():
@@ -1490,6 +1504,8 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_xiaohongshu(page, self.publish_date)
 
+        if self.collection:
+            await self.select_existing_collection(page)
         if self.preview_only:
             self.preview_result = await self.collect_preview(
                 page,
@@ -1546,7 +1562,99 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
             }
             return
 
-        await self.click_publish_until_success(page, "图文")
+        # Read the actual editor in this session. Never reload just to preview.
+        if self.expected_name:
+            preview_name = page.locator(".top-nickname:visible").first
+            if await preview_name.count() and (await preview_name.inner_text()).strip() != self.expected_name:
+                raise XiaohongshuPublishBlocked("小红书预览昵称不一致，未提交")
+            await page.wait_for_function(
+                """n => {
+                  const cards = [...document.querySelectorAll('.img-container')];
+                  return cards.length === n && cards.every((el, i) => {
+                    const image = el.querySelector('img.preview');
+                    return el.getAttribute('aria-busy') !== 'true' &&
+                      el.querySelector('.img-idx')?.textContent.trim() === String(i+1) &&
+                      image?.complete && image.naturalWidth > 0;
+                  });
+                }""", arg=len(self.image_paths), timeout=30000,
+            )
+            self.preflight = self.check_note_preview(
+                await page.evaluate(_XHS_PREVIEW_READBACK_JS),
+                await page.evaluate(_XHS_BODY_VERBATIM_JS) or {},
+            )
+        if self.collection and not await self.album_selected(page):
+            raise XiaohongshuPublishBlocked("小红书未保留指定合集，已停止")
+        await self.submit_note_once(page)
+
+    async def album_selected(self, page):
+        root = page.locator(".collection-plugin-wrapper:visible")
+        return await root.get_by_text(self.collection, exact=True).count() == 1
+
+    async def select_existing_collection(self, page):
+        if await self.album_selected(page):
+            return
+        if self.collection == self.title:
+            raise XiaohongshuPublishBlocked("合集名与笔记标题相同，无法唯一核对")
+        entry = page.get_by_text("加入合集", exact=True)
+        await entry.click(timeout=7000)
+        target = page.get_by_text(self.collection, exact=True)
+        await target.click(timeout=7000)
+        await page.wait_for_timeout(1200)
+        await page.locator(".collection-plugin-wrapper:visible").get_by_text(
+            self.collection, exact=True,
+        ).wait_for(state="visible", timeout=6000)
+
+    def bound_user_id(self):
+        from myUtils.cookie_manager import cookie_manager
+        from platforms.path_utils import resolve_cookie_file
+
+        matches = [row for row in cookie_manager.list_flat_accounts()
+                   if row["platform"] == "xiaohongshu" and row["cookie_file"]
+                   and Path(resolve_cookie_file(row["cookie_file"])).resolve() == Path(self.account_file).resolve()]
+        if len(matches) != 1 or not matches[0]["user_id"]:
+            raise XiaohongshuPublishBlocked("未能确认本地绑定的小红书账号")
+        return str(matches[0]["user_id"]).strip()
+
+    def check_profile(self, profile, bound_id):
+        user = profile.get("data") or {}
+        ids = {str(user[k]).strip() for k in ("redId", "userId") if user.get(k)}
+        if profile.get("code") != 0 or not bound_id or bound_id not in ids:
+            raise XiaohongshuPublishBlocked("小红书当前登录身份与本地绑定不一致，未上传")
+        current = str(user.get("userName") or user.get("nickname") or user.get("nickName") or "").strip()
+        if current != self.expected_name:
+            raise XiaohongshuPublishBlocked("小红书当前登录昵称与指定账号不一致，未上传")
+
+    def check_note_preview(self, editor, body):
+        if editor.get("title") != self.title:
+            raise XiaohongshuPublishBlocked("小红书标题回读不一致，未提交")
+        text = (body.get("text") or "").rstrip()
+        desc = self.desc.rstrip()
+        pending = [str(t).lstrip("#") for t in self.tags
+                   if str(t).lstrip("#") not in getattr(self, "inline_topics_picked", [])]
+        if not text.startswith(desc) or text[len(desc):].split() != ["#" + t for t in pending]:
+            raise XiaohongshuPublishBlocked("小红书正文或话题回读不一致，未提交")
+        if (body.get("topics") or []) != list(getattr(self, "inline_topics_picked", [])) + pending:
+            raise XiaohongshuPublishBlocked("小红书话题未完整选中，未提交")
+        return {"account_verified": True, "image_count": len(self.image_paths),
+                "title_match": True, "body_match": True, "topics_match": True}
+
+    async def submit_note_once(self, page):
+        if self.preview_only or self.save_draft:
+            raise XiaohongshuPublishBlocked("预览/草稿模式禁止点击发布")
+        scheduled = self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED
+        pattern = XHS_SCHEDULED_BUTTON_TEXT_RE if scheduled else XHS_PUBLISH_BUTTON_TEXT_RE
+        button = page.locator("button:visible").filter(has_text=pattern)
+        options = {}
+        if not scheduled and not await button.count():
+            from .note_submit import locate_publish_label
+            button, options["position"] = await locate_publish_label(page)
+        else:
+            await button.wait_for(state="visible", timeout=10000)
+        try:
+            await button.click(timeout=8000, **options)
+            await page.wait_for_url(XHS_PUBLISH_SUCCESS_URL_PATTERN, timeout=30000)
+        except Exception as exc:
+            raise XiaohongshuPublishTimeout("小红书图文提交结果待核实，请先查作品列表，勿重复发布") from exc
 
     async def upload(self, playwright: Playwright) -> None:
         xiaohongshu_logger.info(_msg("🧍", "小人先检查 cookie、图片和发布时间"))
@@ -1559,7 +1667,7 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
             launch_kwargs["channel"] = "chromium"
         browser = await launch_optional_browser(playwright, platform="xiaohongshu", **launch_kwargs)
         context = await browser.new_context(
-            permissions=["geolocation"],
+            permissions=[],
             storage_state=self.account_file,
         )
         context = await set_init_script(context)

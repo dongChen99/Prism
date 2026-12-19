@@ -33,7 +33,7 @@ def publishing_upload(method):
 async def code_input(page):
     for frame in page.frames:
         try:
-            candidates = frame.locator('input[autocomplete="one-time-code"], input[placeholder*="验证码"], input[placeholder*="verification code" i], input[placeholder*="security code" i]')
+            candidates = frame.locator('input[autocomplete="one-time-code"], input[placeholder*="验证码"], .uc-ui-verify_sms input[type="tel"], input[aria-label*="验证码"], input[placeholder*="verification code" i], input[placeholder*="security code" i]')
             for index in range(await candidates.count()):
                 field = candidates.nth(index)
                 if await field.is_visible() and await field.is_enabled():
@@ -63,19 +63,25 @@ async def verify_page(page, metadata, trigger_selector=None):
         if metadata.get("platform") == 3:
             from app_new.platforms.douyin_sms import inspect_sms
             _, sms_state = await inspect_sms(page)
-            already_sent = bool(sms_state and sms_state.get("stage") == "code")
+            # The input is visible even before clicking 获取验证码.
+            already_sent = bool(sms_state and sms_state.get("sent"))
         dialog_text = ""
         try:
             dialog_text = await scope.inner_text(timeout=2000)
         except Exception:
             pass
         # 短信已经发出时不要再点「获取验证码」，否则会再发一条，用户手里的码就作废了。
-        already_sent = already_sent or bool(re.search(r"已发送|\d+\s*(?:s|秒)", dialog_text))
+        already_sent = already_sent or bool(re.search(
+            r"(?:验证码|短信)已发送|已发送至|\d+\s*(?:s|秒)\s*(?:后|重发)|重新(?:发送|获取)\s*[(（]?\d+",
+            dialog_text,
+        ))
+        requested = False
         if not already_sent:
             for index in range(await trigger.count()):
                 button = trigger.nth(index)
                 if await button.is_visible() and await button.is_enabled():
                     await button.click(timeout=5000)
+                    requested = True
                     break
         length = await field.get_attribute("maxlength")
         length = int(length) if length and length.isdigit() and 4 <= int(length) <= 8 else 6
@@ -84,7 +90,9 @@ async def verify_page(page, metadata, trigger_selector=None):
             "发布需要短信验证，请输入手机收到的验证码。", length,
             task_id=metadata.get("task_id"), account=metadata.get("account"),image_pending=True)
         request_id = event["id"]
-        event["can_resend"] = bool(await trigger.count())
+        event["can_resend"] = requested or bool(await trigger.count()) or (
+            metadata.get("platform") == 3 and already_sent
+        )
         # Screenshot only the bounded verification dialog/form, never the page.
         # Mask inputs even when a previous failed code is still present.
         image_scope = field.locator('xpath=ancestor::*[@role="dialog" or contains(@class,"modal")][1]')

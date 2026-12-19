@@ -187,7 +187,49 @@ def _check_handler() -> Callable[..., Any]:
     return handler
 
 
+def _note_spec(preview):
+    from ._base import _common_note_params, require_note_args
+    props = _common_note_params()
+    props.pop("schedule")
+    props.pop("debug")
+    props.update({
+        "collection": {"type": "string", "description": "合集全名，默认要求已有同名合集"},
+        "create_collection": {"type": "boolean", "description": "正式发布时若没有同名合集则尝试创建，预览不会创建", "default": False},
+        "bgm": {"type": "string", "description": "指定曲名，可与歌手一起填写"},
+        "bgm_artist": {"type": "string", "description": "曲库歌手全名，单独填写时可选其任一首作品"},
+        "expected_name": {"type": "string", "description": "提交前核对当前账号昵称"},
+    })
+    name = "preview_note_channels" if preview else "publish_note_to_channels"
+
+    async def handler(**kwargs):
+        from uploader.tencent_uploader.note import ChannelsNote
+        reject_unknown_params(kwargs, props, name)
+        account, title, images = require_note_args(kwargs)
+        app = ChannelsNote(account, title, images, note=kwargs.get("note") or "",
+                           tags=clean_tags(kwargs.get("tags")), preview_only=preview,
+                           headless=kwargs.get("headless", True),
+                           create_collection=kwargs.get("create_collection") is True,
+                           **{k: kwargs.get(k) or "" for k in ("collection", "bgm", "bgm_artist", "expected_name")})
+        return await app.main()
+
+    return ToolSpec(name=name, description=("预览视频号图文，不发表" if preview else "发表视频号图文，指定的音乐与合集必须匹配"),
+                    parameters={"type": "object", "properties": props, "required": ["account_file", "title", "images"]},
+                    handler=handler, category="channels_publish", output_summary="图文预览或提交结果，含已选歌曲及合集")
+
+
+async def _note_status(account_file, expected_name, title, note=""):
+    from uploader.tencent_uploader.note import ChannelsNote
+    return await ChannelsNote(account_file, title, [], expected_name=expected_name,
+                              note=note, preview_only=True, status_only=True).main()
+
+
 SPECS = [
+    ToolSpec(name="preview_note_status_channels", description="只读查询视频号最近图文中有无匹配的作品",
+             parameters={"type": "object", "properties": {k: {"type": "string"}
+                         for k in ("account_file", "expected_name", "title", "note")},
+                         "required": ["account_file", "expected_name", "title"]},
+             handler=_note_status, category="channels_publish", output_summary="只读回查近期图文"),
+    _note_spec(True), _note_spec(False),
     ToolSpec(name="preview_video_channels", description="仅点击视频号手机预览，不保存草稿、不发表。发表接口被拦截。",
              parameters=_draft_params(), handler=_preview_handler(), category="channels_publish",
              output_summary="请求手机预览；published 恒为 False"),

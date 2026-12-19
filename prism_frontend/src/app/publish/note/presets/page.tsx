@@ -38,6 +38,7 @@ interface NotePresetRecord {
 const PLATFORMS = [
   { id: "all", label: "全平台通用" },
   { id: "douyin", label: "抖音" },
+  { id: "channels", label: "视频号" },
   { id: "xiaohongshu", label: "小红书" },
   { id: "kuaishou", label: "快手" },
   { id: "bilibili", label: "B站专栏" },
@@ -55,6 +56,9 @@ const EMPTY_FORM = {
   tags: "",
   images: "",
   declaration: "",
+  bgm: "",
+  bgm_artist: "",
+  collection: "",
   author: "",
   digest: "",
   mode: "article",
@@ -142,6 +146,9 @@ export default function NotePresetsPage() {
       tags: (preset.tags || []).join(", "),
       images: (preset.images || []).join("\n"),
       declaration: preset.declaration || "",
+      bgm: String(preset.settings?.bgm || ""),
+      bgm_artist: String(preset.settings?.bgm_artist || ""),
+      collection: String(preset.settings?.collection || ""),
       author: String(preset.settings?.author || ""),
       digest: String(preset.settings?.digest || ""),
       mode: String(preset.settings?.mode || "article"),
@@ -154,10 +161,19 @@ export default function NotePresetsPage() {
       toast({ variant: "destructive", title: "请填写预设 ID 和预设名称" })
       return
     }
-    const settings: Record<string, any> = {}
+    const previous = data?.find((row) => row.preset_id === form.preset_id)
+    const settings: Record<string, any> = previous?.platform === form.platform ? { ...previous.settings } : {}
+    if (form.platform === "xiaohongshu") settings.collection = form.collection.trim()
+    if (form.platform === "channels" || form.platform === "douyin") {
+      settings.bgm = form.bgm.trim()
+      settings.bgm_artist = form.bgm_artist.trim()
+      settings.collection = form.collection.trim()
+    }
     if (form.platform === "wechat_mp") {
       if (form.author.trim()) settings.author = form.author.trim()
+      else delete settings.author
       if (form.digest.trim()) settings.digest = form.digest.trim()
+      else delete settings.digest
       settings.mode = form.mode || "article"
     }
     saveMutation.mutate({
@@ -174,6 +190,7 @@ export default function NotePresetsPage() {
         .split(/\r?\n/)
         .map((p) => p.trim())
         .filter(Boolean),
+      image_file_ids: previous?.images?.join("\n") === form.images ? previous.image_file_ids : [],
       declaration: form.declaration.trim(),
       settings,
     })
@@ -187,7 +204,7 @@ export default function NotePresetsPage() {
         <div>
           <h1 className="text-2xl font-semibold">图文发布预设</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            管理跨平台图文模板（支持抖音、小红书、快手、B站专栏、微信公众号），仅保存模板不触发发布。
+            管理跨平台图文模板（支持抖音、视频号、小红书、快手、B站专栏、微信公众号），仅保存模板不触发发布。
           </p>
         </div>
         <Button onClick={openCreate} className="border border-border">
@@ -377,6 +394,20 @@ export default function NotePresetsPage() {
               </div>
             </div>
 
+            {form.platform === "xiaohongshu" && (
+              <label className="space-y-1 text-sm">已有合集
+                <Input value={form.collection} onChange={e => setForm(f => ({ ...f, collection: e.target.value }))} />
+              </label>
+            )}
+            {["channels", "douyin"].includes(form.platform) && (
+              <div className="grid gap-2 sm:grid-cols-3">
+                {([["collection", "已有合集"], ["bgm", "曲库歌名"], ["bgm_artist", "歌手署名"]] as const).map(([key, label]) => (
+                  <label className="space-y-1 text-sm" key={key}>{label}
+                    <Input value={form[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} />
+                  </label>
+                ))}
+              </div>
+            )}
             <div className="space-y-1">
               <Label>有序图片路径（每行一张，可选）</Label>
               <Textarea

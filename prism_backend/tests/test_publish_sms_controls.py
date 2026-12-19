@@ -17,7 +17,7 @@ class PublishSmsControlsTests(unittest.IsolatedAsyncioTestCase):
         self.page = await self.browser.new_page()
         self.manager = SimpleNamespace(
             ttl=1800, redis=Mock(), _key=lambda *args: 'fixture-key',
-            request_verification=Mock(return_value={'id': 'fixture'}),
+            request_verification=Mock(return_value={'id': 'fixture'}), update_event=Mock(return_value=True),
             wait_for_code=AsyncMock(return_value='123456'), cleanup_queue=Mock(),
         )
         self.manager_patch = patch('platforms.verification.verification_manager', self.manager)
@@ -72,3 +72,18 @@ class PublishSmsControlsTests(unittest.IsolatedAsyncioTestCase):
         self.manager.wait_for_code.return_value = None
         self.assertFalse(await verify_page(self.page, {'platform': 3}))
         self.manager.cleanup_queue.assert_called_once()
+
+    async def test_douyin_code_input_does_not_mean_an_sms_was_sent(self):
+        await self.page.set_content('''<section><h2>接收短信验证码</h2>
+<input placeholder="请输入验证码" maxlength="6">
+<div onclick="document.body.dataset.requested='yes';this.innerText='59秒后重新发送'">获取验证码</div>
+<button onclick="this.parentNode.remove()">验证</button></section>''')
+
+        async def reply(request_id, *, timeout, on_resend):
+            self.assertEqual(await self.page.locator("body").get_attribute("data-requested"), "yes")
+            self.assertTrue(self.manager.update_event.call_args.args[0]["can_resend"])
+            return "123456"
+
+        self.manager.wait_for_code.side_effect = reply
+        self.assertTrue(await verify_page(self.page, {"platform": 3, "account": "fixture"}))
+        self.assertTrue(self.page._prism_publish_verified)

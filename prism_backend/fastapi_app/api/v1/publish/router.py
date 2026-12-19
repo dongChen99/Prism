@@ -205,9 +205,9 @@ async def publish_single_video(
     图文/图集统一入口：把多张图片素材作为同一条内容发布到单平台多账号。
 
     与视频批量（每素材一个任务）不同：这里的 image_ids 是同一篇图文内的图片顺序，
-    每个账号只会创建 1 个图文任务（抖音/小红书/快手）。
+    每个账号只会创建 1 个图文任务（抖音/视频号/小红书/快手）。
 
-    - platform: 1=小红书, 3=抖音, 4=快手
+    - platform: 1=小红书, 2=视频号, 3=抖音, 4=快手
     - image_ids: 图片素材 ID 列表（顺序即图序，最多 18 张）
     - platform_settings: 该平台发布配置（bgm/declaration/location/whoCanSee 等，写入 platform_settings.<平台>）
     """
@@ -718,7 +718,7 @@ async def selenium_debug_capture(req: SeleniumDebugCaptureRequest):
 class NotePresetSaveRequest(BaseModel):
     preset_id: str = Field(..., min_length=1, max_length=80, description="预设 ID（同 ID 覆盖）")
     preset_name: str = Field(..., min_length=1, max_length=120, description="预设名称")
-    platform: str = Field(default="all", description="douyin / xiaohongshu / kuaishou / bilibili / wechat_mp / all")
+    platform: str = Field(default="all", description="douyin / channels / xiaohongshu / kuaishou / bilibili / wechat_mp / all")
     title: str = Field(default="", description="图文标题")
     note: str = Field(default="", description="图文正文")
     tags: List[str] = Field(default_factory=list, description="话题标签")

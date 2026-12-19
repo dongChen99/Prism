@@ -207,7 +207,7 @@ class NotePublishRequest(BaseModel):
     每个账号只会收到一个图文任务。
     """
 
-    platform: int = Field(..., ge=1, le=8, description="目标平台代码（抖音3/小红书1/快手4）")
+    platform: int = Field(..., ge=1, le=8, description="目标平台代码（抖音3/视频号2/小红书1/快手4）")
     accounts: List[str] = Field(..., min_length=1, description="账号ID列表")
     image_ids: List[int] = Field(..., min_length=1, description="图片素材ID列表（顺序即图序）")
     title: str = Field(..., description="图文标题")
@@ -228,8 +228,8 @@ class NotePublishRequest(BaseModel):
     @field_validator("platform")
     @classmethod
     def validate_note_platform(cls, v):
-        if v not in (1, 3, 4):
-            raise ValueError("图文发布仅支持：抖音(3)/小红书(1)/快手(4)")
+        if v not in (1, 2, 3, 4):
+            raise ValueError("图文发布仅支持：抖音(3)/视频号(2)/小红书(1)/快手(4)")
         return v
 
     class Config:

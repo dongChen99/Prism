@@ -781,7 +781,7 @@ def build_platform_api_tool_specs() -> List[ToolSpec]:
                 "properties": {
                     "preset_id": {"type": "string", "description": "预设 ID（最多 80 字符），同 ID 覆盖"},
                     "preset_name": {"type": "string", "description": "预设名称"},
-                    "platform": {"type": "string", "description": "douyin / xiaohongshu / kuaishou / bilibili / wechat_mp / all", "default": "all"},
+                    "platform": {"type": "string", "description": "douyin / channels / xiaohongshu / kuaishou / bilibili / wechat_mp / all", "default": "all"},
                     "title": {"type": "string", "description": "图文标题"},
                     "note": {"type": "string", "description": "图文正文"},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "话题列表"},
@@ -796,12 +796,12 @@ def build_platform_api_tool_specs() -> List[ToolSpec]:
         ),
         ToolSpec(
             name="list_note_presets",
-            description="列出已保存的各平台图文发布预设（可按 platform 筛选 douyin/xiaohongshu/kuaishou/bilibili/wechat_mp/all）。",
+            description="列出已保存的各平台图文发布预设（可按 platform 筛选 douyin/channels/xiaohongshu/kuaishou/bilibili/wechat_mp/all）。",
             category="publish",
             parameters={
                 "type": "object",
                 "properties": {
-                    "platform": {"type": "string", "description": "可选：douyin / xiaohongshu / kuaishou / bilibili / wechat_mp / all"},
+                    "platform": {"type": "string", "description": "可选：douyin / channels / xiaohongshu / kuaishou / bilibili / wechat_mp / all"},
                 },
             },
             handler=_list_note_presets_handler,

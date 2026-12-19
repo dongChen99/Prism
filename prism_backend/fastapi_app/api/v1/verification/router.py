@@ -4,6 +4,7 @@ OTP验证码路由（FastAPI版）
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
 from pydantic import BaseModel, Field
 from typing import Optional
+import os
 import sys
 import asyncio
 from pathlib import Path
@@ -36,7 +37,7 @@ class SubmitCodeRequest(BaseModel):
 async def pending_verification_events(background_tasks: BackgroundTasks):
     try:
         events = await asyncio.to_thread(verification_manager.get_pending_events)
-        if events:
+        if events and os.environ.get("PRISM_PHASE_ZERO") != "1":
             from fastapi_app.services.feishu_project import prism_route_verification_events
             background_tasks.add_task(prism_route_verification_events, send=True)
         return {"events": events}

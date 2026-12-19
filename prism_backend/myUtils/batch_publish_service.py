@@ -129,14 +129,14 @@ class BatchPublishService:
             ps["_execution_account_id"] = account_id
 
             # 图文/图集（笔记）发布：platform_settings.<platform>.contentKind / contentType = "note"
-            # （兼容 "image"/"image_note" 写法）。仅抖音(3)/小红书(1)/快手(4) 支持；其余平台报错。
+            # （兼容 "image"/"image_note" 写法）。仅抖音(3)/视频号(2)/小红书(1)/快手(4) 支持；其余平台报错。
             # 多张图片 = 一条图文内容（不需要 video_path / file_id）。
             content_kind = str(
                 ps.get("contentKind") or ps.get("contentType") or data.get("content_kind") or ""
             ).strip().lower()
             if content_kind in {"note", "image", "image_note"}:
-                if platform not in (1, 3, 4):
-                    raise ValueError(f"平台 {platform} 暂不支持图文发布（支持：抖音/小红书/快手）")
+                if platform not in (1, 2, 3, 4):
+                    raise ValueError(f"平台 {platform} 暂不支持图文发布（支持：抖音/视频号/小红书/快手）")
                 images_raw = ps.get("images") or data.get("images") or []
                 if isinstance(images_raw, str):
                     images_raw = [images_raw]
@@ -343,7 +343,7 @@ class BatchPublishService:
         ps: Dict,
         data: Dict,
     ) -> Dict:
-        """图文/图集（笔记）发布：抖音(3)/小红书(1)/快手(4) 复用 refactored note uploader。
+        """图文/图集（笔记）发布：抖音(3)/视频号(2)/小红书(1)/快手(4) 复用 refactored note uploader。
 
         images 支持两种形态：
         - 本地绝对路径列表
@@ -408,16 +408,33 @@ class BatchPublishService:
                 title=title or "",
                 publish_strategy=strategy,
                 bgm=str(ps.get("bgm") or ""),
+                bgm_artist=str(ps.get("bgm_artist") or ""),
+                expected_name=data.get("account_name") or "",
                 declaration=ps.get("declaration") or None,
                 location=location_str,
                 collection=(ps.get("collection") or None),
-                who_can_see=str(ps.get("whoCanSee") or None) or None,
-                save_permission=str(ps.get("savePermission") or None) or None,
-                hotspot=str(ps.get("hotspot") or None) or None,
+                who_can_see=str(ps.get("whoCanSee") or ""),
+                save_permission=str(ps.get("savePermission") or ""),
+                hotspot=str(ps.get("hotspot") or ""),
                 cover_file=str(ps.get("coverFile") or ""),
                 cover_orientation=str(ps.get("coverOrientation") or "landscape"),
                 mini_program=mini_program,
             )
+        elif platform == 2:
+            from uploader.tencent_uploader.note import ChannelsNote
+
+            # The queue applies scheduled_time via ETA. Never hand a note to the video uploader.
+            if ps.get("save_as_draft") or ps.get("action") == "draft":
+                raise ValueError("视频号图文请使用本地预设或预览，无法保存平台草稿")
+            app = ChannelsNote(
+                resolve_cookie_file(cookie_file), title, resolved_images,
+                note=description or "", tags=tags or [],
+                bgm=str(ps.get("bgm") or ""), bgm_artist=str(ps.get("bgm_artist") or ""),
+                collection=str(ps.get("collection") or ""),
+                expected_name=data.get("account_name") or "",
+                create_collection=ps.get("create_collection") is True,
+            )
+            return await app.main()
         elif platform == 1:
             from uploader.xiaohongshu_uploader.main_refactored import (
                 XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE,
@@ -433,6 +450,8 @@ class BatchPublishService:
                 publish_value,
                 resolve_cookie_file(cookie_file),
                 title=title or "",
+                expected_name=data.get("account_name") or "",
+                collection=str(ps.get("collection") or ""),
                 desc=description or "",
                 publish_strategy=strategy,
             )
@@ -454,12 +473,14 @@ class BatchPublishService:
                 publish_strategy=strategy,
             )
         else:
-            raise ValueError(f"平台 {platform} 暂不支持图文发布（支持：抖音/小红书/快手）")
+            raise ValueError(f"平台 {platform} 暂不支持图文发布（支持：抖音/视频号/小红书/快手）")
 
         result = app.main()
         if hasattr(result, "__await__"):
             await result
 
+        if platform == 3:
+            return {"message": "抖音已提交，请到作品管理核实", "music": getattr(app, "music", None)}
         logger.info(f"[Publish] 图文发布成功: {account_id} @ platform_{platform}")
         return {"message": f"图文发布成功（{len(resolved_images)}张图片）"}
 

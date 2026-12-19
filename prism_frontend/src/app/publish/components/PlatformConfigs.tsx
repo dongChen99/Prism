@@ -360,6 +360,37 @@ function POIDialog({ onSelect }: { onSelect: (poi: any) => void }) {
     )
 }
 
+function NoteMusicCredit({ data, onChange, platform }: ConfigProps & { platform: "douyin" | "channels" }) {
+    const [artist, setArtist] = usePlatformField(data, onChange, platform, "bgm_artist", "")
+    return (
+        <div className="space-y-2">
+            <Label className="text-xs text-muted-foreground">歌手署名</Label>
+            <Input value={artist} onChange={e => setArtist(e.target.value)} placeholder="只填歌手可选其任一首歌" />
+            <p className="text-xs text-muted-foreground">按平台曲库核对歌名和歌手。填了音乐信息但未确认选中时，会停止发布。</p>
+        </div>
+    )
+}
+
+export function ChannelsNoteConfig({ data, onChange }: ConfigProps) {
+    const [song, setSong] = usePlatformField(data, onChange, "channels", "bgm", "")
+    const [create, setCreate] = usePlatformField(data, onChange, "channels", "create_collection", false)
+    const [collection, setCollection] = usePlatformField(data, onChange, "channels", "collection", "")
+    return (
+        <div className="space-y-3 border border-border p-4">
+            <Label className="text-xs text-muted-foreground">背景音乐</Label>
+            <Input value={song} onChange={e => setSong(e.target.value)} placeholder="曲库完整歌名（可选）" />
+            <NoteMusicCredit data={data} onChange={onChange} platform="channels" />
+            <Label className="text-xs text-muted-foreground">合集</Label>
+            <Input value={collection} onChange={e => setCollection(e.target.value)} placeholder="合集全名，留空不加入" />
+            {collection.trim() && <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={create} onChange={e => setCreate(e.target.checked)} />
+                发布时若无同名合集，创建并加入
+            </label>}
+            <p className="text-xs text-muted-foreground">无法加入指定合集时会停止发布。最多 18 张，首图为封面。</p>
+        </div>
+    )
+}
+
 export function DouyinConfig({ data, onChange, draftSupported = true }: ConfigProps & { draftSupported?: boolean }) {
     const [selectedMiniProgram, setSelectedMiniProgram] = usePlatformField(data, onChange, "douyin", "miniProgram", null as MountableItem | null)
     const [selectedPOI, setSelectedPOI] = usePlatformField(data, onChange, "douyin", "poi", null as any)
@@ -585,6 +616,8 @@ export function DouyinConfig({ data, onChange, draftSupported = true }: ConfigPr
                     </div>
                 </div>
 
+                {!draftSupported && <NoteMusicCredit data={data} onChange={onChange} platform="douyin" />}
+
                 {/* 自主声明：弹窗单选 */}
                 <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground flex items-center gap-2">
@@ -739,7 +772,8 @@ export function KuaishouConfig({ data, onChange }: ConfigProps) {
     )
 }
 
-export function XhsConfig({ data, onChange }: ConfigProps) {
+export function XhsConfig({ data, onChange, note = false }: ConfigProps & { note?: boolean }) {
+    const [collection, setCollection] = usePlatformField(data, onChange, "xiaohongshu", "collection", "")
     const [selectedPOI, setSelectedPOI] = usePlatformField(data, onChange, "xiaohongshu", "poi", null as any)
 
     return (
@@ -748,6 +782,12 @@ export function XhsConfig({ data, onChange }: ConfigProps) {
                 <h3 className="text-sm font-medium text-foreground/80">小红书配置</h3>
                 <Badge variant="outline" className="text-[10px] border-border text-white">小红书</Badge>
             </div>
+            {note && <div className="space-y-2">
+                <Label htmlFor="xhs-note-collection">已有合集（可选）</Label>
+                <Input id="xhs-note-collection" value={collection} onChange={e => setCollection(e.target.value)}
+                    placeholder="填写已有合集全名" />
+                <p className="text-xs text-muted-foreground">填入后会核对合集名称，未匹配时停止发布。图文暂不支持选音乐。</p>
+            </div>}
 
             <div className="grid gap-4">
                 {/* 添加地点 */}

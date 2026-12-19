@@ -32,7 +32,7 @@
 | **账号管理** | 抖音 / 快手 / 小红书 / 视频号 / B站 / 微博扫码登录，TikTok / YouTube 浏览器会话登录，支持在线状态实测 |
 | **身份与代理** | 相干浏览器指纹（OS / UA / GPU / 时区 / 语言一致）+ Sticky 代理池绑定与健康检测 |
 | **调度与并发** | FastAPI + Celery + Redis 异步队列，分布式账号锁实现单账号互斥、多账号并行 |
-| **矩阵分发** | 视频 / 图文发布、草稿保存、定时发布、发布后状态与作品信息回读 |
+| **矩阵分发** | 视频 / 图文发布、草稿保存、定时发布、发布后状态与作品信息回读。参见[抖音和视频号图文配乐与合集](docs/music-notes.md) |
 | **AI 运行时** | 内置 HermesAgent，支持 Computer Use、内置技能/工具与声明式 `@prism_tool` 注册 |
 | **接入方式** | Next.js Web 控制台、`prism` CLI、REST API（`/api/v1`）、MCP Server（`stdio` 与 Streamable HTTP） |
 

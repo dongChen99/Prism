@@ -67,6 +67,8 @@ def _preview_params() -> Dict[str, Any]:
 
 def _note_params() -> Dict[str, Any]:
     props = _common_note_params()
+    props["collection"] = {"type": "string", "description": "已有合集的完整名称，指定后未匹配就停止"}
+    props["expected_name"] = {"type": "string", "description": "指定后核对登录昵称，正式提交前复核图片、标题、正文和话题"}
     props.update(unified_declaration_params(
         "小红书图文同样不能把声明写进页面。发布时 declaration 非空会报错；含 ai_generated 会拒绝",
         explicit_applies=False,
@@ -198,6 +200,8 @@ def _build_xhs_note_app(kwargs: Dict[str, Any], *, tool_name: str, preview_only:
     from uploader.xiaohongshu_uploader.main_refactored import XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED, XiaoHongShuNote
     app = XiaoHongShuNote(
         images, body, tags, schedule, account_file, title=title,
+        expected_name=str(kwargs.get("expected_name") or ""),
+        collection=str(kwargs.get("collection") or ""),
         publish_strategy=XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED if schedule else "immediate",
         debug=debug, headless=headless,
         preview_only=preview_only,
@@ -211,6 +215,8 @@ def _note_handler() -> Callable[..., Any]:
         app, info = _build_xhs_note_app(kwargs, tool_name="publish_note_to_xiaohongshu")
         await run_main(app)
         return {"success": True, "platform": NAME, "kind": "note",
+                "preflight": getattr(app, "preflight", None),
+                "collection": getattr(app, "collection", ""),
                 "platform_readback": "not_performed",
                 "declaration_set": False,
                 "content_declaration_todo": (

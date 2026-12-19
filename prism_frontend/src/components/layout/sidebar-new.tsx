@@ -183,6 +183,7 @@ const navSections: NavSection[] = [
         ] },
         { label: "图片发布", href: "/publish/note", icon: ImageIcon, children: [
           { label: "抖音", href: "/publish/note/douyin", icon: DouyinIcon },
+          { label: "视频号", href: "/publish/note/channels", icon: ChannelsIcon },
           { label: "快手", href: "/publish/note/kuaishou", icon: KuaishouIcon },
           { label: "小红书", href: "/publish/note/xiaohongshu", icon: XhsIcon },
           { label: "图文预设", href: "/publish/note/presets", icon: Newspaper },

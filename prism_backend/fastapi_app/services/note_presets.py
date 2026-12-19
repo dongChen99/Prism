@@ -2,7 +2,7 @@
 
 与单素材 video 预设（save_material_preset，绑定单个 file_id）不同，图文/笔记天然是：
 - 多图有序列表（images / image_file_ids）
-- 跨平台（douyin / xiaohongshu / kuaishou / bilibili / wechat_mp / all）
+- 跨平台（douyin / channels / xiaohongshu / kuaishou / bilibili / wechat_mp / all）
 - 完整保留标题、正文、话题、声明（declaration）、定时与平台专属 settings（BGM/位置/合集/可见性/原创声明等）
 """
 
@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi_app.core.config import settings
 
-NOTE_PRESET_PLATFORMS = {"all", "douyin", "xiaohongshu", "kuaishou", "bilibili", "wechat_mp"}
+NOTE_PRESET_PLATFORMS = {"all", "channels", "douyin", "xiaohongshu", "kuaishou", "bilibili", "wechat_mp"}
 
 
 def _store_path(base_dir: Optional[Path] = None) -> Path:

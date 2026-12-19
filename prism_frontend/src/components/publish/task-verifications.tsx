@@ -22,7 +22,7 @@ export function TaskVerifications({ showEmpty = false, taskId }: { showEmpty?: b
       return Array.isArray(payload.events) ? payload.events : []
     },
     // 2 秒轮询会把后端日志刷满（任务页每行各挂一份），改成 20 秒且后台暂停。
-    refetchInterval: 20000,
+    refetchInterval: showEmpty ? 4000 : 20000,
     refetchIntervalInBackground: false,
   })
   const events = taskId ? allEvents.filter(event => event.task_id === taskId) : allEvents
@@ -57,14 +57,14 @@ export function TaskVerifications({ showEmpty = false, taskId }: { showEmpty?: b
     <h2 className="font-semibold">{taskId ? "等待短信验证" : `发布任务等待验证（${events.length}）`}</h2>
     {showEmpty && <Button variant="outline" onClick={() => void refetch()}>刷新验证请求</Button>}
     {showEmpty && isPending && <p className="text-sm text-muted-foreground">正在加载验证请求…</p>}
-    {showEmpty && !isPending && !isError && !events.length && <p className="text-sm text-muted-foreground">暂无等待回传的验证码。发布触发验证后，对应平台、账号和任务会自动出现在这里；已过期或失败的任务请回到任务管理重试。</p>}
+    {showEmpty && !isPending && !isError && !events.length && <p className="text-sm text-muted-foreground">暂无待验证请求。收到请求后会自动显示。提交验证码后，请等待平台确认发布结果，避免重复发布。</p>}
     {isError && <p role="alert" className="text-sm text-destructive">暂时无法读取验证请求，正在重试。</p>}
     {events.map(event => <div key={event.id} className="space-y-2 rounded-lg border border-zinc-600 p-3">
       <p className="text-sm font-medium">{platformLabel(event.platform || 0)} · {event.account || "发布账号"}</p>
       {event.task_id && <p className="break-all text-xs text-muted-foreground">任务：{event.task_id}</p>}
       <p className="text-sm">{event.message || "请输入手机收到的验证码"}</p>
       <div className="flex items-center gap-2">
-        <Input aria-label={`${event.task_id || event.id} 验证码`} inputMode="numeric" autoComplete="one-time-code" placeholder={`请输入 ${event.code_length || 6} 位验证码`} maxLength={event.code_length || 6} value={codes[event.id] || ""} onChange={e => setCodes(previous => ({ ...previous, [event.id]: e.target.value.replace(/[^0-9]/g, "") }))} />
+        <Input aria-label={`${event.task_id || event.id} 验证码`} type="password" inputMode="numeric" autoComplete="one-time-code" placeholder={`请输入 ${event.code_length || 6} 位验证码`} maxLength={event.code_length || 6} value={codes[event.id] || ""} onChange={e => setCodes(previous => ({ ...previous, [event.id]: e.target.value.replace(/[^0-9]/g, "") }))} />
         <Button type="button" variant="outline" disabled={busy.includes(event.id) || (codes[event.id] || "").length !== (event.code_length || 6)} onClick={() => void submit(event)}>{busy.includes(event.id) ? "回传中…" : "回传验证码"}</Button>
       </div>
       {event.can_resend && <Button variant="outline" disabled={busy.includes(event.id)} onClick={() => void resend(event)}>重新获取验证码</Button>}

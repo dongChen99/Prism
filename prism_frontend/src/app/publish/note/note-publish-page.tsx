@@ -2,7 +2,7 @@
 
 /**
  * 图文发布页（/publish/note）
- * 一组图片 = 一条图文/笔记，支持 多平台(抖音/小红书/快手) × 各平台多账号，
+ * 一组图片 = 一条图文/笔记，支持 多平台(抖音/视频号/小红书/快手) × 各平台多账号，
  * 每个平台按账号生成 1 个图文任务（与矩阵"每素材一任务"不同）。
  */
 import { PlatformAccountPicker } from "@/components/publish/platform-account-picker"
@@ -36,15 +36,16 @@ import type { Material } from "@/lib/mock-data"
 import { PublishBreadcrumb } from "@/components/publish/publish-breadcrumb"
 import { PageHeader } from "@/components/layout/page-scaffold"
 import { useVisiblePlatforms } from "@/hooks/use-visible-platforms"
-import { DouyinConfig, XhsConfig, KuaishouConfig } from "../components/PlatformConfigs"
+import { ChannelsNoteConfig, DouyinConfig, XhsConfig, KuaishouConfig } from "../components/PlatformConfigs"
 import { PLATFORMS } from "../components/PlatformSelector"
 
-// 图文仅支持抖音(3)/小红书(1)/快手(4)
-const NOTE_PLATFORM_KEYS = ["douyin", "xiaohongshu", "kuaishou"] as const
+// 图文仅支持抖音(3)/视频号(2)/小红书(1)/快手(4)
+const NOTE_PLATFORM_KEYS = ["douyin", "channels", "xiaohongshu", "kuaishou"] as const
 type NotePlatformKey = typeof NOTE_PLATFORM_KEYS[number]
 
 const PLATFORM_CODE: Record<NotePlatformKey, number> = {
   douyin: 3,
+  channels: 2,
   xiaohongshu: 1,
   kuaishou: 4,
 }
@@ -111,7 +112,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
 
   const [plan, setPlan] = useState<NotePlan>({
     platforms: initialPlatform ? [initialPlatform] : [],
-    accountsByPlatform: { douyin: [], xiaohongshu: [], kuaishou: [] },
+    accountsByPlatform: { douyin: [], channels: [], xiaohongshu: [], kuaishou: [] },
     imageIds: [],
     title: "",
     description: "",
@@ -229,10 +230,15 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
       )
       if (activePlatforms.length === 0) throw new Error("请至少为 1 个平台选择账号")
 
+      if (activePlatforms.includes("channels") && Array.from(plan.title.trim()).length > 22) throw new Error("视频号图文标题最多 22 字")
+      if (activePlatforms.includes("douyin") && Array.from(plan.title.trim()).length > 20) throw new Error("抖音图文标题最多 20 字")
       const ps = plan.platformSettings || {}
       const platformSettings: Record<string, any> = {}
       const keys = activePlatforms
       for (const k of keys) {
+        if (!plan.platformConfigEnabled?.[k] && (ps[k]?.bgm || ps[k]?.bgm_artist || ps[k]?.collection)) {
+          throw new Error(`请开启${platformMeta(k)?.name}配置，或清空已填的音乐和合集后再关闭配置`)
+        }
         if (plan.platformConfigEnabled?.[k] && ps[k] && Object.keys(ps[k]).length > 0) platformSettings[k] = ps[k]
       }
 
@@ -321,7 +327,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
       <PageHeader
         icon={initialPlatform ? <Image src={PLATFORMS.find(p => p.key === initialPlatform)?.icon || "/x.svg"} alt={PLATFORMS.find(p => p.key === initialPlatform)?.name || initialPlatform} width={32} height={32} className="h-8 w-8 object-contain" /> : undefined}
         title={initialPlatform ? `${platformMeta(initialPlatform)?.name}图文发布` : "图文发布"}
-        description="一组图片 = 一条图文/笔记（抖音/小红书/快手，可多平台同时分发）"
+        description="一组图片 = 一条图文/笔记（抖音/视频号/小红书/快手，可多平台同时分发）"
         actions={
           <div className="flex gap-3">
             <Button
@@ -330,7 +336,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
               onClick={() =>
                 patch({
                   platforms: initialPlatform ? [initialPlatform] : [],
-                  accountsByPlatform: { douyin: [], xiaohongshu: [], kuaishou: [] },
+                  accountsByPlatform: { douyin: [], channels: [], xiaohongshu: [], kuaishou: [] },
                   imageIds: [],
                   title: "",
                   description: "",
@@ -362,7 +368,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
         <Label className="text-base font-medium flex items-center gap-2">
           <span className="text-foreground">1. 选择平台（可多选）</span>
           <span className="text-[11px] text-muted-foreground">
-            已选 {plan.platforms.length} 个平台 · 图文仅支持 抖音 / 小红书 / 快手
+            已选 {plan.platforms.length} 个平台 · 图文仅支持 抖音 / 视频号 / 小红书 / 快手
           </span>
         </Label>
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -477,7 +483,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
         </Label>
         {plan.platforms.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border/70 bg-card/30 p-6 text-center text-sm text-muted-foreground">
-            请先选择平台（抖音 / 小红书 / 快手）
+            请先选择平台（抖音 / 视频号 / 小红书 / 快手）
           </div>
         ) : (
           <div className="space-y-4">
@@ -573,7 +579,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
         </div>
         <div className="rounded-2xl border border-border/70 bg-card p-6 space-y-4">
           <div className="space-y-2">
-            <Label className="text-xs text-muted-foreground">图文标题 *（抖音最多 20 字）</Label>
+            <Label className="text-xs text-muted-foreground">图文标题 *（抖音最多 20 字，视频号最多 22 字）</Label>
             <Input
               value={plan.title}
               disabled={aiBusy}
@@ -668,7 +674,7 @@ export default function NotePublishPage({ initialPlatform }: { initialPlatform?:
                   <Switch id={`note-config-${platform}`} checked={plan.platformConfigEnabled?.[platform] === true} onCheckedChange={enabled => setPlan(prev => ({ ...prev, platformConfigEnabled: { ...prev.platformConfigEnabled, [platform]: enabled } }))} />
                 </div>
                 {plan.platformConfigEnabled?.[platform] === true && <div className="pt-2">
-                  {platform === "douyin" ? <DouyinConfig draftSupported={false} {...commonProps} /> : platform === "xiaohongshu" ? <XhsConfig {...commonProps} /> : <KuaishouConfig {...commonProps} />}
+                  {platform === "douyin" ? <DouyinConfig draftSupported={false} {...commonProps} /> : platform === "channels" ? <ChannelsNoteConfig {...commonProps} /> : platform === "xiaohongshu" ? <XhsConfig note {...commonProps} /> : <KuaishouConfig {...commonProps} />}
                 </div>}
               </div>
             ))}

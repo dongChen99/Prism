@@ -383,9 +383,9 @@ class DouYinBaseUploader(BaseVideoUploader):
 
     async def fill_title_and_description(self, page: Page, title: str, description: str, tags: list[str] | None = None,
                                          verify_title: bool = False):
-        # 2026-06 抖音发布页 DOM：标题=input[placeholder*=填写作品标题]，描述=div.zone-container[contenteditable]
+        # 视频和图文页分别使用「填写作品标题」与「添加作品标题」。
         # version_2(post/video) 发布页要等视频上传完才渲染表单（实测约 40s），故等待超时给到 120s
-        title_input = page.locator('input[placeholder*="填写作品标题"]').first
+        title_input = page.locator('input[placeholder*="作品标题"]').first
         await title_input.wait_for(state="visible", timeout=120000)
         from myUtils.douyin_title import DOUYIN_TITLE_MAX_LENGTH, DouyinTitleError
         if len(title or "") > DOUYIN_TITLE_MAX_LENGTH:
@@ -578,63 +578,6 @@ class DouYinBaseUploader(BaseVideoUploader):
             douyin_logger.warning(_msg("🧾", f"自主声明设置失败：{exc}"))
             return False
 
-    async def select_bgm(self, page: Page, bgm_name: str) -> bool:
-        """为图文发布选择 BGM：可选增强功能，搜索无结果或异常均跳过不中断发布。"""
-        try:
-            # 点击「选择音乐」按钮
-            music_entry = page.locator('text="选择音乐"').nth(1)
-            if not await music_entry.count():
-                music_entry = page.locator('text="选择音乐"').first
-            await music_entry.wait_for(state="visible", timeout=10000)
-            await music_entry.click()
-
-            # 等待侧边栏出现并搜索
-            sidesheet = page.locator(".semi-sidesheet-content").first
-            await sidesheet.wait_for(state="visible", timeout=8000)
-            search_input = sidesheet.locator('input.semi-input[placeholder="搜索音乐"]').first
-            await search_input.wait_for(state="visible", timeout=5000)
-            await search_input.fill(bgm_name)
-            await search_input.press("Enter")
-
-            # 等待搜索结果
-            await asyncio.sleep(2)
-            first_card = sidesheet.locator(".card-container-tmocjc").first
-            try:
-                await first_card.wait_for(state="visible", timeout=8000)
-            except Exception:
-                douyin_logger.warning(_msg("🎵", f"音乐「{bgm_name}」搜索结果为空，小人跳过"))
-                await self._close_music_sidesheet(page)
-                return False
-
-            # 打印找到的音乐名称
-            try:
-                song_name_el = first_card.locator(".song-name-oRge4d").first
-                if await song_name_el.count():
-                    song_name = await song_name_el.inner_text()
-                    douyin_logger.info(_msg("🎵", f"小人找到了: {song_name}"))
-            except Exception:
-                pass
-
-            # JS 点击「使用」（按钮 visibility:hidden，普通 click 无效）
-            apply_btn = first_card.locator(".apply-btn-LUPP0D").first
-            await apply_btn.evaluate("el => el.click()")
-            douyin_logger.info(_msg("🥳", f"BGM「{bgm_name}」已应用"))
-
-            # 等待侧边栏关闭，超时则手动关闭
-            try:
-                await sidesheet.wait_for(state="hidden", timeout=5000)
-            except Exception:
-                await self._close_music_sidesheet(page)
-
-            return True
-        except Exception as exc:
-            douyin_logger.warning(_msg("🎵", f"添加 BGM 时出错，跳过该步骤继续发布：{exc}"))
-            try:
-                await self._close_music_sidesheet(page)
-            except Exception:
-                pass
-            return False
-
     async def _close_music_sidesheet(self, page: Page) -> None:
         try:
             close_btn = page.locator(".semi-sidesheet-close").first
@@ -749,6 +692,162 @@ class DouYinBaseUploader(BaseVideoUploader):
             return True
         except Exception as exc:
             douyin_logger.warning(_msg("😢", f"挂小程序标签失败: {exc}"))
+            return False
+
+    async def set_who_can_see(self, page: Page, who_can_see: str) -> bool:
+        """设置「谁可以看」：公开 / 好友可见 / 仅自己可见（发布设置区单选）。
+
+        实测 DOM：`label.radio-d4zkru`，三个选项文本全局唯一；`公开` 为默认选中（value=0）。
+        默认「公开」无需操作。best-effort，失败不阻断发布。
+        """
+        if not who_can_see or who_can_see in ("公开", "public"):
+            return True
+        try:
+            row = page.locator("div.content-obt4oA").filter(has_text="谁可以看").first
+            await row.wait_for(state="visible", timeout=8000)
+            target = row.locator("label.radio-d4zkru").filter(has_text=who_can_see).first
+            if not await target.count():
+                target = page.locator("label.radio-d4zkru").filter(has_text=who_can_see).first
+            if await target.count() and await target.is_visible():
+                await target.click(timeout=5000)
+                douyin_logger.info(_msg("👀", f"「谁可以看」已设置「{who_can_see}」"))
+                return True
+            douyin_logger.warning(_msg("👀", f"「谁可以看」选项「{who_can_see}」未命中"))
+        except Exception as exc:
+            douyin_logger.warning(_msg("👀", f"设置「谁可以看」失败：{exc}"))
+        return False
+
+    async def set_save_permission(self, page: Page, save_permission: str) -> bool:
+        """设置「保存权限」：允许 / 不允许（发布设置区单选）。
+
+        实测 DOM：`div.download-content-Lci5tL label.radio-d4zkru`，选项文本 `允许`/`不允许`；
+        `允许` 为默认选中（value=1）。仅当需要「不允许」时操作。
+        """
+        if not save_permission or save_permission in ("允许", "allow"):
+            return True
+        try:
+            box = page.locator("div.download-content-Lci5tL").first
+            await box.wait_for(state="visible", timeout=8000)
+            target = box.locator("label.radio-d4zkru").filter(has_text=save_permission).first
+            if not await target.count():
+                target = page.locator("label.radio-d4zkru").filter(has_text=save_permission).first
+            if await target.count() and await target.is_visible():
+                await target.click(timeout=5000)
+                douyin_logger.info(_msg("🔒", f"「保存权限」已设置「{save_permission}」"))
+                return True
+            douyin_logger.warning(_msg("🔒", f"「保存权限」选项「{save_permission}」未命中"))
+        except Exception as exc:
+            douyin_logger.warning(_msg("🔒", f"设置「保存权限」失败：{exc}"))
+        return False
+
+    async def set_hotspot(self, page: Page, hotspot: str) -> bool:
+        """关联热点：点「点击输入热点词」筛选下拉，输入关键词后选首条。best-effort。
+
+        实测 DOM：select[4]（占位 `点击输入热点词`，class `semi-select-single semi-select-filterable`），
+        点击后内部有 1 个 input（`sel.locator('input')`），打开即预载选项（~55 个，含隐藏项），
+        因此用 Semi 原生交互：fill 关键词 → ArrowDown → Enter 选第一条。
+        """
+        if not hotspot:
+            return True
+        try:
+            sel = page.locator("div.semi-select").filter(has_text="点击输入热点词").first
+            await sel.wait_for(state="visible", timeout=8000)
+            await sel.click(timeout=5000)
+            await page.wait_for_timeout(500)
+            inp = sel.locator("input").first
+            if await inp.count():
+                await inp.fill(hotspot)
+            else:
+                await page.keyboard.type(hotspot)
+            await page.wait_for_timeout(1200)
+            # Semi 筛选下拉：键盘选中第一条（兼容 55 个隐藏选项的 DOM 污染）
+            await page.keyboard.press("ArrowDown")
+            await page.wait_for_timeout(250)
+            await page.keyboard.press("Enter")
+            douyin_logger.info(_msg("🔥", f"关联热点已选「{hotspot}」"))
+            return True
+        except Exception as exc:
+            douyin_logger.warning(_msg("🔥", f"设置「关联热点」失败：{exc}"))
+            return False
+
+    async def set_collection(self, page: Page, collection: str) -> bool:
+        """添加到合集：点「请选择合集」下拉选择合集；空/找不到则选「不选择合集」。best-effort。
+
+        实测 DOM：`div.semi-select.select-collection-nkL6sA`（占位 `请选择合集`），
+        点开后 `[role="listbox"] [role="option"]`，含 `不选择合集`。
+        """
+        if not collection:
+            return True
+        try:
+            box = page.locator("div.semi-select.select-collection-nkL6sA").first
+            await box.wait_for(state="visible", timeout=8000)
+            await box.click(timeout=5000)
+            await page.wait_for_selector('[role="listbox"] [role="option"]', timeout=8000)
+            target = (collection or "").strip()
+            option = None
+            if target and target not in ("不选择合集", "不加入合集"):
+                option = page.locator('[role="listbox"] [role="option"]').filter(has_text=target).first
+                if not await option.count():
+                    option = page.get_by_text(target, exact=True).first
+            if not option or not await option.count():
+                option = page.locator('[role="listbox"] [role="option"]').filter(has_text="不选择合集").first
+                if not await option.count():
+                    option = page.get_by_text("不选择合集", exact=True).first
+            if await option.count() and await option.is_visible():
+                await option.click(timeout=5000)
+                douyin_logger.info(_msg("📁", f"合集已设置「{target or '不选择合集'}」"))
+                return True
+            douyin_logger.warning(_msg("📁", "「不选择合集」也未命中，跳过合集"))
+        except Exception as exc:
+            douyin_logger.warning(_msg("📁", f"设置「合集」失败：{exc}"))
+        return False
+
+    async def set_mount_object(self, page: Page, mini_program) -> bool:
+        """添加标签 → 挂载内容（小程序/游戏/应用）「对象」选择。best-effort。
+
+        实测 DOM：`div.anchor-container-hgj7gj div.semi-select`（class `select-lJTtRL`，当前值 `位置`），
+        点开后选项为 `位置 / 影视演艺 / 小程序 / 标记万物`（`[role="option"]`）。
+        选「小程序」后进入对象搜索浮层——**该浮层内部选择器未完整展开确认**，用兜底搜索，命不中记日志跳过。
+        """
+        if not mini_program:
+            return True
+        name = mini_program.get("name") if isinstance(mini_program, dict) else str(mini_program)
+        if not name:
+            return True
+        try:
+            anchor = page.locator("div.anchor-container-hgj7gj div.semi-select").first
+            if not await anchor.count():
+                douyin_logger.warning(_msg("🧩", "未找到「添加标签」下拉，跳过挂载"))
+                return False
+            await anchor.click(timeout=5000)
+            await page.wait_for_selector('[role="listbox"] [role="option"]', timeout=8000)
+            opt = page.locator('[role="listbox"] [role="option"]').filter(has_text="小程序").first
+            if not await opt.count():
+                opt = page.get_by_text("小程序", exact=True).first
+            if not await opt.count() or not await opt.is_visible():
+                douyin_logger.warning(_msg("🧩", "「小程序」选项未出现，跳过挂载"))
+                return False
+            await opt.click(timeout=5000)
+
+            # 对象搜索浮层（「未确认」兜底）：搜索框 + 列表项
+            await page.wait_for_timeout(1500)
+            search_input = page.locator(
+                'input[placeholder*="搜索"], input[placeholder*="小程序"], input[placeholder*="名称"]'
+            ).first
+            if await search_input.count():
+                await search_input.fill(name)
+                await page.wait_for_timeout(1200)
+                obj = page.locator(
+                    '[role="option"], .semi-sidesheet-content [class*="option"], [class*="item"]'
+                ).filter(has_text=name).first
+                if await obj.count() and await obj.is_visible():
+                    await obj.click(timeout=5000)
+                    douyin_logger.info(_msg("🧩", f"挂载内容「{name}」已选择"))
+                    return True
+            douyin_logger.warning(_msg("🧩", f"挂载内容「{name}」对象浮层未确认到，请人工核对"))
+            return False
+        except Exception as exc:
+            douyin_logger.warning(_msg("🧩", f"设置挂载内容失败：{exc}"))
             return False
 
 
@@ -1144,162 +1243,6 @@ class DouYinVideo(DouYinBaseUploader):
         except Exception as exc:
             raise RuntimeError("封面编辑弹层未关闭，停止设置定时及提交发布") from exc
 
-    async def set_who_can_see(self, page: Page, who_can_see: str) -> bool:
-        """设置「谁可以看」：公开 / 好友可见 / 仅自己可见（发布设置区单选）。
-
-        实测 DOM：`label.radio-d4zkru`，三个选项文本全局唯一；`公开` 为默认选中（value=0）。
-        默认「公开」无需操作。best-effort，失败不阻断发布。
-        """
-        if not who_can_see or who_can_see in ("公开", "public"):
-            return True
-        try:
-            row = page.locator("div.content-obt4oA").filter(has_text="谁可以看").first
-            await row.wait_for(state="visible", timeout=8000)
-            target = row.locator("label.radio-d4zkru").filter(has_text=who_can_see).first
-            if not await target.count():
-                target = page.locator("label.radio-d4zkru").filter(has_text=who_can_see).first
-            if await target.count() and await target.is_visible():
-                await target.click(timeout=5000)
-                douyin_logger.info(_msg("👀", f"「谁可以看」已设置「{who_can_see}」"))
-                return True
-            douyin_logger.warning(_msg("👀", f"「谁可以看」选项「{who_can_see}」未命中"))
-        except Exception as exc:
-            douyin_logger.warning(_msg("👀", f"设置「谁可以看」失败：{exc}"))
-        return False
-
-    async def set_save_permission(self, page: Page, save_permission: str) -> bool:
-        """设置「保存权限」：允许 / 不允许（发布设置区单选）。
-
-        实测 DOM：`div.download-content-Lci5tL label.radio-d4zkru`，选项文本 `允许`/`不允许`；
-        `允许` 为默认选中（value=1）。仅当需要「不允许」时操作。
-        """
-        if not save_permission or save_permission in ("允许", "allow"):
-            return True
-        try:
-            box = page.locator("div.download-content-Lci5tL").first
-            await box.wait_for(state="visible", timeout=8000)
-            target = box.locator("label.radio-d4zkru").filter(has_text=save_permission).first
-            if not await target.count():
-                target = page.locator("label.radio-d4zkru").filter(has_text=save_permission).first
-            if await target.count() and await target.is_visible():
-                await target.click(timeout=5000)
-                douyin_logger.info(_msg("🔒", f"「保存权限」已设置「{save_permission}」"))
-                return True
-            douyin_logger.warning(_msg("🔒", f"「保存权限」选项「{save_permission}」未命中"))
-        except Exception as exc:
-            douyin_logger.warning(_msg("🔒", f"设置「保存权限」失败：{exc}"))
-        return False
-
-    async def set_hotspot(self, page: Page, hotspot: str) -> bool:
-        """关联热点：点「点击输入热点词」筛选下拉，输入关键词后选首条。best-effort。
-
-        实测 DOM：select[4]（占位 `点击输入热点词`，class `semi-select-single semi-select-filterable`），
-        点击后内部有 1 个 input（`sel.locator('input')`），打开即预载选项（~55 个，含隐藏项），
-        因此用 Semi 原生交互：fill 关键词 → ArrowDown → Enter 选第一条。
-        """
-        if not hotspot:
-            return True
-        try:
-            sel = page.locator("div.semi-select").filter(has_text="点击输入热点词").first
-            await sel.wait_for(state="visible", timeout=8000)
-            await sel.click(timeout=5000)
-            await page.wait_for_timeout(500)
-            inp = sel.locator("input").first
-            if await inp.count():
-                await inp.fill(hotspot)
-            else:
-                await page.keyboard.type(hotspot)
-            await page.wait_for_timeout(1200)
-            # Semi 筛选下拉：键盘选中第一条（兼容 55 个隐藏选项的 DOM 污染）
-            await page.keyboard.press("ArrowDown")
-            await page.wait_for_timeout(250)
-            await page.keyboard.press("Enter")
-            douyin_logger.info(_msg("🔥", f"关联热点已选「{hotspot}」"))
-            return True
-        except Exception as exc:
-            douyin_logger.warning(_msg("🔥", f"设置「关联热点」失败：{exc}"))
-            return False
-
-    async def set_collection(self, page: Page, collection: str) -> bool:
-        """添加到合集：点「请选择合集」下拉选择合集；空/找不到则选「不选择合集」。best-effort。
-
-        实测 DOM：`div.semi-select.select-collection-nkL6sA`（占位 `请选择合集`），
-        点开后 `[role="listbox"] [role="option"]`，含 `不选择合集`。
-        """
-        if not collection:
-            return True
-        try:
-            box = page.locator("div.semi-select.select-collection-nkL6sA").first
-            await box.wait_for(state="visible", timeout=8000)
-            await box.click(timeout=5000)
-            await page.wait_for_selector('[role="listbox"] [role="option"]', timeout=8000)
-            target = (collection or "").strip()
-            option = None
-            if target and target not in ("不选择合集", "不加入合集"):
-                option = page.locator('[role="listbox"] [role="option"]').filter(has_text=target).first
-                if not await option.count():
-                    option = page.get_by_text(target, exact=True).first
-            if not option or not await option.count():
-                option = page.locator('[role="listbox"] [role="option"]').filter(has_text="不选择合集").first
-                if not await option.count():
-                    option = page.get_by_text("不选择合集", exact=True).first
-            if await option.count() and await option.is_visible():
-                await option.click(timeout=5000)
-                douyin_logger.info(_msg("📁", f"合集已设置「{target or '不选择合集'}」"))
-                return True
-            douyin_logger.warning(_msg("📁", "「不选择合集」也未命中，跳过合集"))
-        except Exception as exc:
-            douyin_logger.warning(_msg("📁", f"设置「合集」失败：{exc}"))
-        return False
-
-    async def set_mount_object(self, page: Page, mini_program) -> bool:
-        """添加标签 → 挂载内容（小程序/游戏/应用）「对象」选择。best-effort。
-
-        实测 DOM：`div.anchor-container-hgj7gj div.semi-select`（class `select-lJTtRL`，当前值 `位置`），
-        点开后选项为 `位置 / 影视演艺 / 小程序 / 标记万物`（`[role="option"]`）。
-        选「小程序」后进入对象搜索浮层——**该浮层内部选择器未完整展开确认**，用兜底搜索，命不中记日志跳过。
-        """
-        if not mini_program:
-            return True
-        name = mini_program.get("name") if isinstance(mini_program, dict) else str(mini_program)
-        if not name:
-            return True
-        try:
-            anchor = page.locator("div.anchor-container-hgj7gj div.semi-select").first
-            if not await anchor.count():
-                douyin_logger.warning(_msg("🧩", "未找到「添加标签」下拉，跳过挂载"))
-                return False
-            await anchor.click(timeout=5000)
-            await page.wait_for_selector('[role="listbox"] [role="option"]', timeout=8000)
-            opt = page.locator('[role="listbox"] [role="option"]').filter(has_text="小程序").first
-            if not await opt.count():
-                opt = page.get_by_text("小程序", exact=True).first
-            if not await opt.count() or not await opt.is_visible():
-                douyin_logger.warning(_msg("🧩", "「小程序」选项未出现，跳过挂载"))
-                return False
-            await opt.click(timeout=5000)
-
-            # 对象搜索浮层（「未确认」兜底）：搜索框 + 列表项
-            await page.wait_for_timeout(1500)
-            search_input = page.locator(
-                'input[placeholder*="搜索"], input[placeholder*="小程序"], input[placeholder*="名称"]'
-            ).first
-            if await search_input.count():
-                await search_input.fill(name)
-                await page.wait_for_timeout(1200)
-                obj = page.locator(
-                    '[role="option"], .semi-sidesheet-content [class*="option"], [class*="item"]'
-                ).filter(has_text=name).first
-                if await obj.count() and await obj.is_visible():
-                    await obj.click(timeout=5000)
-                    douyin_logger.info(_msg("🧩", f"挂载内容「{name}」已选择"))
-                    return True
-            douyin_logger.warning(_msg("🧩", f"挂载内容「{name}」对象浮层未确认到，请人工核对"))
-            return False
-        except Exception as exc:
-            douyin_logger.warning(_msg("🧩", f"设置挂载内容失败：{exc}"))
-            return False
-
     async def upload(self, playwright: Playwright) -> None:
         douyin_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))
         await self.validate_upload_args()
@@ -1554,6 +1497,8 @@ class DouYinNote(DouYinBaseUploader):
         product_title: str = "",
         preview_only: bool = False,
         save_draft: bool = False,
+        bgm_artist: str = "",
+        expected_name: str = "",
     ):
         super().__init__(
             publish_date=publish_date,
@@ -1575,7 +1520,10 @@ class DouYinNote(DouYinBaseUploader):
             # 已知遗留（P1）：未给标题时仍按正文前 30 字推导，待定稿流程确认后再收紧
             self.title = self.note[:30] if self.note else ""
         self.tags = tags or []
-        self.bgm = bgm or ""
+        self.bgm = (bgm or "").strip()
+        self.bgm_artist = bgm_artist.strip()
+        self.expected_name = expected_name.strip()
+        self.music = None
         self.declaration = declaration.strip() if declaration and declaration.strip() else None
         self.location = location
         self.collection = collection
@@ -1623,18 +1571,7 @@ class DouYinNote(DouYinBaseUploader):
         douyin_logger.info(_msg("📤", "小人正在上传图片"))
         await page.locator("div[class^='container'] input[accept*='image']").set_input_files(self.image_paths)
 
-        while True:
-            try:
-                await page.wait_for_url(
-                    "**/creator-micro/content/post/image?**",
-                    timeout=3000,
-                )
-                douyin_logger.info(_msg("🥳", "已经进入图文发布页面"))
-                break
-            except Exception:
-                douyin_logger.debug(_msg("🧍", "小人还在等图片上传完成"))
-                await asyncio.sleep(0.5)
-
+        await page.wait_for_url("**/creator-micro/content/post/image**", timeout=60000)
         await asyncio.sleep(1)
         await self.dismiss_version_prompt(page)
         douyin_logger.info(_msg("✍️", "小人开始填标题、描述和话题"))
@@ -1645,23 +1582,25 @@ class DouYinNote(DouYinBaseUploader):
         douyin_logger.info(_msg("📝", f"标题总字数: {title_len}，描述+话题总字数: {desc_and_tags_len}"))
         douyin_logger.info(_msg("🏷️", f"小人一共贴了 {len(self.tags)} 个话题"))
 
-        if self.bgm:
-            await self.select_bgm(page, self.bgm)
+        if self.bgm or self.bgm_artist:
+            from .note_checks import choose_music
+            self.music = await asyncio.wait_for(choose_music(page, self.bgm, self.bgm_artist), timeout=55)
+            douyin_logger.info("图文曲库选择完成，提交前将复核")
 
         if self.location:
             douyin_logger.info(_msg("📍", "小人正在设置位置"))
             await self.set_location(page, self.location)
             await self._handle_browser_permission(page, allow_location=True, has_location=True)
-        else:
-            await self._handle_browser_permission(page, allow_location=False, has_location=False)
 
         if self.declaration:
             douyin_logger.info(_msg("🧾", "小人正在选择自主声明"))
             await self.set_self_declaration(page, self.declaration)
 
-        # 图文页与视频页的扩展配置 DOM 版本可能不同；各项均为 best-effort，
-        # 未命中只记录日志，不伪造成功，也不阻断基础图文发布。
-        await self.set_collection(page, self.collection)
+        # 图文与视频页使用不同的合集控件。指定合集时要求精确匹配。
+        if self.collection and self.collection not in ("不选择合集", "不加入合集"):
+            from .note_checks import select_collection
+            await asyncio.wait_for(select_collection(page, self.collection), timeout=18)
+            douyin_logger.info("已选择图文合集")
         await self.set_mount_object(page, self.miniProgram)
         await self.set_hotspot(page, self.hotspot)
         await self.set_who_can_see(page, self.who_can_see)
@@ -1672,6 +1611,11 @@ class DouYinNote(DouYinBaseUploader):
 
         if self.publish_strategy == DOUYIN_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_douyin(page, self.publish_date)
+
+        if self.bgm or self.bgm_artist or self.expected_name or self.collection:
+            from .note_checks import verify_editor
+            await dismiss_publish_guides(page)
+            await asyncio.wait_for(verify_editor(page, self), timeout=15)
 
         if self.save_draft:
             await dismiss_publish_guides(page)
@@ -1732,29 +1676,27 @@ class DouYinNote(DouYinBaseUploader):
                     "location": self.location,
                 },
                 "readback": readback,
+                "music": self.music,
+                "collection": self.collection,
                 "screenshot": str(shot_path) if shot_path else "",
                 "message": "抖音图文预览完成，已停在「发布」前，未点击发布",
             }
             douyin_logger.warning(_msg("🛑", "preview_only 预览模式：已到图文发布按钮前，跳过最终「发布」点击"))
             return
 
-        while True:
-            try:
-                publish_button = page.get_by_role("button", name="发布", exact=True)
-                if await publish_button.count():
-                    await publish_button.click()
-                await page.wait_for_url(
-                    "**/creator-micro/content/manage?enter_from=publish**",
-                    timeout=3000,
-                )
-                douyin_logger.success(_msg("🥳", "图文发布成功，小人开心收工"))
-                break
-            except Exception:
-                douyin_logger.info(_msg("🏃", "小人正在冲刺发布图文"))
-                await asyncio.sleep(0.5)
+        publish_button = page.get_by_role("button", name="发布", exact=True)
+        if await publish_button.count() != 1 or not await publish_button.is_enabled():
+            raise RuntimeError("抖音图文发布按钮不可用")
+        from .note_checks import submit_once
+        await submit_once(page, publish_button, self.expected_name or "抖音图文")
 
     async def upload(self, playwright: Playwright) -> None:
         douyin_logger.info(_msg("🧍", "小人先检查 cookie、图片和发布时间"))
+        if self.expected_name:
+            from .note_checks import lookup
+            seen = await lookup(self.account_file, self.expected_name, self.title, self.note)
+            if seen["found"]:
+                raise RuntimeError("该抖音账号已有同标题或同开头作品，请勿重复发布")
         await self.validate_upload_args()
         douyin_logger.info(_msg("🥳", "图文上传前检查通过"))
 
@@ -1766,7 +1708,7 @@ class DouYinNote(DouYinBaseUploader):
         browser = await launch_optional_browser(playwright, platform="douyin", **launch_kwargs)
         context = await browser.new_context(
             storage_state=f"{self.account_file}",
-            permissions=["geolocation"],
+            permissions=["geolocation"] if self.location else [],
         )
         context = await set_init_script(context)
         if self.save_draft or self.preview_only:
@@ -1780,6 +1722,7 @@ class DouYinNote(DouYinBaseUploader):
         upload_success = False
         try:
             page = await context.new_page()
+            page.set_default_timeout(12000)
             await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
             if self.save_draft:
                 await page.wait_for_timeout(4000)
@@ -1791,12 +1734,16 @@ class DouYinNote(DouYinBaseUploader):
             await self.upload_note_content(page)
             upload_success = True
         finally:
-            if upload_success:
-                await context.storage_state(path=self.account_file)
-                douyin_logger.success(_msg("🥳", "cookie 更新完毕"))
-                await asyncio.sleep(2)
-            await context.close()
-            await browser.close()
+            try:
+                if upload_success and not self.preview_only:
+                    await asyncio.wait_for(context.storage_state(path=self.account_file), timeout=12)
+            finally:
+                # Don't let a lingering media request hide a completed preview or submission.
+                for close in (context.close, browser.close):
+                    try:
+                        await asyncio.wait_for(close(), timeout=8)
+                    except Exception:
+                        douyin_logger.warning("图文编辑会话关闭延迟，交由浏览器驱动清理")
 
     async def douyin_upload_note(self):
         async with async_playwright() as playwright:

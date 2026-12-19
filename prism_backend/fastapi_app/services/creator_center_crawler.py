@@ -357,7 +357,10 @@ def _check_creator_identity(expected: str, *observed: Any) -> None:
         raise RuntimeError("创作者中心账号与已绑定账号不一致，已停止本次写入，请重新核对绑定。")
 
 
-async def crawl_douyin_account(account: Dict[str, Any], *, interactions_only: bool = False) -> Dict[str, Any]:
+async def crawl_douyin_account(account: Dict[str, Any], *, interactions_only: bool = False,
+                               note_readback: bool = False) -> Dict[str, Any]:
+    if note_readback:
+        interactions_only = True
     cookie_data = _read_cookie_for(account)
     cookie_header = _extract_cookie_header(cookie_data, "douyin.com") or _extract_cookie_header(cookie_data)
     if not cookie_header:
@@ -470,6 +473,19 @@ async def crawl_douyin_account(account: Dict[str, Any], *, interactions_only: bo
                     deleted = (item.get("status") or {}).get("is_delete") in (True, "1")
                     if not ctime or ctime > datetime.now().timestamp() or deleted:
                         work["publishStatus"] = None
+                    if note_readback:
+                        # Recent or pending posts can appear before their engagement counters.
+                        work["itemTitle"] = str(item.get("item_title") or "").strip()
+                        images = item.get("images") or []
+                        if isinstance(images, list) and images:
+                            work["imageCount"] = len(images)
+                            work["workUrl"] = f"https://www.douyin.com/note/{wid}"
+                        music = item.get("music") or {}
+                        if isinstance(music, dict) and music.get("title"):
+                            work["music"] = {"song": music.get("title"), "credit": music.get("author")}
+                        work["publishStatus"] = "作品列表已收录" if not deleted else "已删除"
+                        works.append(work)
+                        continue
                     work["likes"] = _interaction_count(s.get("digg_count"))
                     work["comments"] = _interaction_count(s.get("comment_count"))
                     if work["likes"] is not None or work["comments"] is not None:

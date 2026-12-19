@@ -56,6 +56,8 @@ def write_local_mode(mode):
 
 
 def _work_write(method, path):
+    if method == "POST" and path in {"/api/v1/verification/submit-code", "/api/v1/verification/resend-code"}:
+        return True
     if method == "POST" and re.fullmatch(r"/api/v1/accounts/[^/]+/creator-center/open", path):
         return True
     if any(path == root or path.startswith(root + "/") for root in (
@@ -73,7 +75,7 @@ def _work_write(method, path):
         )
     tool = path.removeprefix("/api/v1/tool-catalog/")
     return method == "POST" and tool != path and (
-        tool in {"open_creator_publish_page", "list_xiaohongshu_notes"} or bool(re.fullmatch(
+        tool in {"open_creator_publish_page", "list_xiaohongshu_notes", "create_note_collection_douyin"} or bool(re.fullmatch(
             r"(?:preview_|publish_(?:video|note|article)_to_|save_draft_(?:note_)?to_)[a-z0-9_]+",
             tool,
         ))
