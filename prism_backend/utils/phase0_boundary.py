@@ -73,7 +73,7 @@ def _work_write(method, path):
         )
     tool = path.removeprefix("/api/v1/tool-catalog/")
     return method == "POST" and tool != path and (
-        tool == "open_creator_publish_page" or bool(re.fullmatch(
+        tool in {"open_creator_publish_page", "list_xiaohongshu_notes", "delete_xiaohongshu_note"} or bool(re.fullmatch(
             r"(?:preview_|publish_(?:video|note|article)_to_|save_draft_(?:note_)?to_)[a-z0-9_]+",
             tool,
         ))

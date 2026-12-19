@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ExternalLink, KeyRound, Loader2, Plus, QrCode, RefreshCcw, MonitorSmartphone, Search, RotateCcw } from "lucide-react"
 
 import { AccountEnvironmentSheet } from "@/components/account-environment-sheet"
+import { XiaohongshuNotes } from "@/components/account/xiaohongshu-notes"
 import { TwitterBindPanel } from "@/components/account/twitter-bind-panel"
 import { LoginIdentityQr } from "@/components/account/login-identity-qr"
 import { RemoteLoginView } from "@/components/account/remote-login-view"
@@ -243,6 +244,7 @@ function AccountPageContent() {
     }
   }, [])
   const [envSheet, setEnvSheet] = useState<{ open: boolean; account: Account | null }>({ open: false, account: null })
+  const [noteAccount, setNoteAccount] = useState<Account | null>(null)
   const [formState, setFormState] = useState<AccountFormState>({ name: "", platform: "kuaishou", editTarget: "name", note: "" })
   // 新绑定账号在本次弹窗会话内的稳定 ID（用于短信/Cookie 导入等需要 account_id 的路径）
   const [bindAccountId, setBindAccountId] = useState<string>(`account_${Date.now()}`)
@@ -1362,6 +1364,11 @@ function AccountPageContent() {
       enableSorting: false,
       cell: ({ row }) => (
         <div className="flex justify-end gap-2">
+          {row.original.platform === "xiaohongshu" && (
+            <Button size="sm" variant="outline" className="h-8 px-3 text-xs" onClick={() => setNoteAccount(row.original)}>
+              管理笔记
+            </Button>
+          )}
           {(row.original.platform === "tiktok" || row.original.platform === "youtube" || row.original.platform === "weibo") && (
             <Button
               size="sm"
@@ -2045,6 +2052,9 @@ function AccountPageContent() {
         <DataTable columns={columns} data={filteredAccounts} pageSize={8} />
       </PageSection>
 
+      {noteAccount && (
+        <XiaohongshuNotes account={noteAccount} onClose={() => setNoteAccount(null)} />
+      )}
       <AccountEnvironmentSheet
         accountId={envSheet.account?.id || ""}
         accountName={envSheet.account?.name || ""}

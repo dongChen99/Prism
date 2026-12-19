@@ -954,6 +954,20 @@ async def _official_data_history_handler(**kwargs: Any) -> Dict[str, Any]:
     return {"success": True, "data": data}
 
 
+@prism_tool(category="accounts", description="读取已绑定小红书账号的近期线上笔记，核对标题和笔记链接。")
+async def list_xiaohongshu_notes(account_id: str) -> Dict[str, Any]:
+    from .xiaohongshu_notes import manage_notes
+
+    return await manage_notes(account_id)
+
+
+@prism_tool(category="accounts", description="经用户明确确认后，按账号、笔记 ID 和原始标题删除一篇小红书线上笔记并回查。")
+async def delete_xiaohongshu_note(account_id: str, note_id: str, title: str, confirm: bool) -> Dict[str, Any]:
+    from .xiaohongshu_notes import delete_note
+
+    return await delete_note(account_id, note_id, title, confirm)
+
+
 @prism_tool(
     name="official_data_interaction_sync_status",
     description="查看抖音、小红书作品点赞和评论的自动采集设置及最近一轮结果。",
