@@ -82,7 +82,6 @@ def test_work_mode_enables_only_relevant_publish_requests(tmp_path, monkeypatch)
             "/api/v1/accounts/fixture/creator-center/open",
             "/api/v1/tool-catalog/open_creator_publish_page",
             "/api/v1/tool-catalog/list_xiaohongshu_notes",
-            "/api/v1/tool-catalog/delete_xiaohongshu_note",
         )
         for path in routes:
             assert client.post(path).status_code == 403
@@ -95,6 +94,7 @@ def test_work_mode_enables_only_relevant_publish_requests(tmp_path, monkeypatch)
             "/mcp", "/api/v1/publish/debug/capture", "/api/v1/system/celery-concurrency",
             "/api/v1/accounts/fixture/creator-center/open-biliup",
             "/api/v1/accounts/fixture/creator-center/open/extra",
+            "/api/v1/tool-catalog/delete_xiaohongshu_note",
             "/api/v1/tool-catalog/delete_xiaohongshu_notes",
         ):
             assert client.post(path).status_code == 403

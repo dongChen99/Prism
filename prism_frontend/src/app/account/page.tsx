@@ -1366,7 +1366,7 @@ function AccountPageContent() {
         <div className="flex justify-end gap-2">
           {row.original.platform === "xiaohongshu" && (
             <Button size="sm" variant="outline" className="h-8 px-3 text-xs" onClick={() => setNoteAccount(row.original)}>
-              管理笔记
+              查看笔记
             </Button>
           )}
           {(row.original.platform === "tiktok" || row.original.platform === "youtube" || row.original.platform === "weibo") && (

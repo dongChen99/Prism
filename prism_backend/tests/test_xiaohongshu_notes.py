@@ -1,42 +1,38 @@
-"""Regression checks for single-note deletion, without contacting an account."""
+"""The recent-notes tool is read-only, including when invoked outside local mode."""
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
+from fastapi import FastAPI
+from starlette.testclient import TestClient
 
-from fastapi_app.services import xiaohongshu_notes as notes
-
-
-def test_delete_requires_one_exact_id_and_unique_title():
-    first = {"id": "a" * 24, "title": "第一篇"}
-    second = {"id": "b" * 24, "title": "第二篇"}
-    assert notes._target_index([first, second], second["id"], second["title"]) == 1
-    for rows in ([], [first], [second, second], [second, {**first, "title": second["title"]}]):
-        with pytest.raises(notes.NoteError):
-            notes._target_index(rows, second["id"], second["title"])
-    with pytest.raises(notes.NoteError):
-        notes._target_index([first, second], first["id"], second["title"])
+from fastapi_app.api.v1.tool_catalog.router import router
+from fastapi_app.services import tool_catalog, xiaohongshu_notes
 
 
-def test_mismatched_or_bulk_requests_are_blocked():
-    request = SimpleNamespace(url="https://creator.xiaohongshu.com/note/delete", post_data='{"note_id":"target"}')
-    assert notes._matches_target(request, "target")
-    assert not notes._matches_target(request, "another")
-    request.post_data = '{"note_ids":["target","another"]}'
-    assert not notes._matches_target(request, "target")
-    request.post_data = "noteId=target"
-    request.url += "?note_id=another"
-    assert not notes._matches_target(request, "target")
-    request.url = "https://example.invalid/note/delete"
-    assert not notes._matches_target(request, "target")
+REMOVED = "delete_xiaohongshu_note"
+LIST = "list_xiaohongshu_notes"
 
 
-def test_confirmation_must_be_explicit_and_work_mode_required(monkeypatch):
-    manage = AsyncMock()
-    monkeypatch.setattr(notes, "manage_notes", manage)
-    for mode, confirm in [("verification", True), ("work", False), ("work", "true"), ("work", 1)]:
-        monkeypatch.setattr(notes, "read_local_mode", lambda: mode)
-        with pytest.raises(notes.NoteError):
-            asyncio.run(notes.delete_note("fixture", "a" * 24, "标题", confirm))
-    manage.assert_not_called()
+def test_delete_unavailable_in_catalog_and_unrestricted_api():
+    assert tool_catalog.get(REMOVED) is None
+    assert "error" in asyncio.run(tool_catalog.invoke(REMOVED, account_id="fixture", confirm=True))
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    with TestClient(app) as client:
+        path = "/api/v1/tool-catalog/"
+        assert client.get(path + REMOVED).status_code == 404
+        assert client.post(path + REMOVED, json={"account_id": "fixture", "confirm": True}).status_code == 404
+        assert client.get(path + LIST).status_code == 200
+
+
+def test_read_only_tool_rejects_mutation_arguments(monkeypatch):
+    reader = AsyncMock(return_value={"success": True, "notes": []})
+    monkeypatch.setattr(xiaohongshu_notes, "list_notes", reader)
+    assert set(tool_catalog.get(LIST).parameters["properties"]) == {"account_id"}
+    response = asyncio.run(tool_catalog.invoke(
+        LIST, account_id="fixture", note_id="a" * 24, title="示例", confirm=True
+    ))
+    assert "error" in response
+    reader.assert_not_called()
+    assert asyncio.run(tool_catalog.invoke(LIST, account_id="fixture")) == {"success": True, "notes": []}
+    reader.assert_awaited_once_with("fixture")

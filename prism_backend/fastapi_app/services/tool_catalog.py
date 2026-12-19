@@ -954,18 +954,11 @@ async def _official_data_history_handler(**kwargs: Any) -> Dict[str, Any]:
     return {"success": True, "data": data}
 
 
-@prism_tool(category="accounts", description="读取已绑定小红书账号的近期线上笔记，核对标题和笔记链接。")
+@prism_tool(category="accounts", description="只读查看已绑定账号的近期笔记。会访问小红书创作中心，仅在用户明确要求时调用。")
 async def list_xiaohongshu_notes(account_id: str) -> Dict[str, Any]:
-    from .xiaohongshu_notes import manage_notes
+    from .xiaohongshu_notes import list_notes
 
-    return await manage_notes(account_id)
-
-
-@prism_tool(category="accounts", description="经用户明确确认后，按账号、笔记 ID 和原始标题删除一篇小红书线上笔记并回查。")
-async def delete_xiaohongshu_note(account_id: str, note_id: str, title: str, confirm: bool) -> Dict[str, Any]:
-    from .xiaohongshu_notes import delete_note
-
-    return await delete_note(account_id, note_id, title, confirm)
+    return await list_notes(account_id)
 
 
 @prism_tool(
